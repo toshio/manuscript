@@ -36,6 +36,8 @@ export interface Entry {
   todos: number;
   /** Git で未コミットの変更がある */
   changed: boolean;
+  /** book.json の status */
+  status: Status | "";
 }
 
 export interface BookSummary {
@@ -64,9 +66,116 @@ export interface Book extends BookSummary {
 export interface BooksResponse {
   books: BookSummary[];
   syncIntervalSec: number;
+  /** config.json に llm がある */
+  llm: boolean;
 }
 
 export interface Section {
   path: string;
   html: string;
+  /** 改行を LF にそろえた本文 */
+  source: string;
+  version: string;
+  headings: HeadingRange[];
+  findings: Finding[];
+  history: HistoryItem[];
+}
+
+// ---- LLM による整理・レビュー・推敲 ----
+
+export const STATUSES = ["idea", "draft", "review", "done"] as const;
+export type Status = (typeof STATUSES)[number];
+
+export type Task = "compose" | "review" | "polish";
+
+/** prompts/<id>.md を使う */
+export const PROMPTS = [
+  { id: "compose", task: "compose", label: "Organize into prose" },
+  { id: "review-technical", task: "review", label: "Technical book" },
+  { id: "review-essay", task: "review", label: "Essay" },
+  { id: "polish-proofread", task: "polish", label: "Fix errors only" },
+  { id: "polish-readable", task: "polish", label: "Make it easier to read" },
+] as const satisfies readonly { id: string; task: Task; label: string }[];
+
+export const KINDS = { structure: "Structure", logic: "Logic", clarity: "Clarity", fact: "Fact check", notation: "Notation" } as const;
+export type Kind = keyof typeof KINDS;
+
+export interface NewFinding {
+  kind: Kind;
+  /** 原稿からの引用 */
+  quote: string;
+  reason: string;
+  suggestion: string;
+}
+
+export type FindingStatus = "open" | "done" | "dismissed";
+
+export interface Finding extends NewFinding {
+  id: number;
+  status: FindingStatus;
+  /** 引用した箇所の行。いまの原稿に見つからなければ null */
+  line: number | null;
+}
+
+export interface HistoryItem {
+  id: number;
+  tool: string;
+  excerpt: string;
+  created: number;
+}
+
+/** 見出しから、次の同じか上の階層の見出しの前まで */
+export interface HeadingRange {
+  title: string;
+  depth: number;
+  start: number;
+  end: number;
+}
+
+export interface RunRequest {
+  path: string;
+  /** 画面が見ている内容（Section.version） */
+  version: string;
+  prompt: string;
+  instructions: string;
+  /** 対象の行（1 から。両端を含む） */
+  start: number;
+  end: number;
+}
+
+export interface Proposal {
+  line: number;
+  original: string;
+  replacement: string;
+  /** 取り込む前に確かめてほしいこと */
+  cautions: string[];
+}
+
+/** POST /run の応答。1 行に 1 つの JSON で少しずつ返す */
+export type RunEvent =
+  | { type: "notice"; message: string }
+  | { type: "text"; text: string }
+  /** 整理・推敲の結果。整理は 1 つ、推敲は変わった箇所の数だけある */
+  | { type: "proposals"; proposals: Proposal[] }
+  | { type: "findings"; count: number }
+  /** 指摘が決まった形にならなかったときの、そのままの文字 */
+  | { type: "raw"; text: string }
+  | { type: "error"; message: string };
+
+export interface ApplyRequest {
+  path: string;
+  /** 行番号がどの内容のものか。"" なら行番号を使わず、1 か所だけ一致するときに限って書き込む */
+  version: string;
+  line: number;
+  original: string;
+  replacement: string;
+  tool: Task | "edit";
+}
+
+export interface ApplyResponse {
+  version: string;
+  line: number;
+  /** 行番号のとおりの場所に書いた（false なら、外で変わった原稿から場所を探した） */
+  exact: boolean;
+  historyId: number;
 }

@@ -1,17 +1,24 @@
 // HTTP サーバー（node:http のみ）。
 // - 既定では 0.0.0.0 で待ち受ける。外部からの接続は Windows 側で遮る前提
-// - DNS rebinding への対策として、Host が localhost のときだけ応じる
-// - いまは読むだけ（GET・HEAD）。書き込みを足すときは Origin も確かめること
+// - DNS rebinding への対策として、Host が localhost のときだけ応じる。POST は Origin も確かめる
+// - LLM の処理（/run）は提案を返すだけで、原稿に書くのは /apply と /undo だけ
 
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import type { BooksResponse, Section } from "../shared/types.ts";
+import {
+  PROMPTS, STATUSES,
+  type ApplyRequest, type ApplyResponse, type BooksResponse, type FindingStatus, type RunEvent, type RunRequest, type Section, type Status,
+} from "../shared/types.ts";
+import { locateQuote, runAssist } from "./assist.ts";
 import type { BasicAuth } from "./auth.ts";
 import { BookReader } from "./book.ts";
 import type { AppConfig } from "./config.ts";
-import { renderMarkdown } from "./markdown.ts";
+import type { Db } from "./db.ts";
+import { LlmError } from "./llm.ts";
+import { headingRanges, renderMarkdown } from "./markdown.ts";
 import { IMAGE_TYPES, resolveImageFile } from "./refs.ts";
+import { normalize, replaceLines, versionOf } from "./source.ts";
 
 export const WEB_DIR = path.resolve(import.meta.dirname, "../../dist/web");
 const WEB_FILES: Record<string, string> = {
@@ -20,6 +27,8 @@ const WEB_FILES: Record<string, string> = {
   "app.js.map": "application/json; charset=utf-8",
   "styles.css": "text/css; charset=utf-8",
 };
+
+const MAX_BODY = 4 * 1024 * 1024;
 
 class HttpError extends Error {
   readonly status: number;
@@ -32,6 +41,32 @@ class HttpError extends Error {
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(data));
+}
+
+async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "Unsupported content type");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new HttpError(413, "The request is too large");
+    chunks.push(chunk);
+  }
+  try {
+    const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof data === "object" && data !== null && !Array.isArray(data)) return data as Record<string, unknown>;
+  } catch {
+    // 下でまとめて断る
+  }
+  throw new HttpError(400, "Bad JSON");
+}
+
+/** 要求の項目の型を確かめる */
+function check<T>(data: Record<string, unknown>, types: { [K in keyof T]: "string" | "number" }): T {
+  for (const [key, type] of Object.entries(types)) {
+    if (typeof data[key] !== type || (type === "number" && !Number.isInteger(data[key]))) throw new HttpError(400, `Bad request: ${key}`);
+  }
+  return data as T;
 }
 
 async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string, csp: string): Promise<void> {
@@ -51,8 +86,8 @@ async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, fil
   res.writeHead(200, { ...headers, "Content-Length": body.length }).end(req.method === "HEAD" ? undefined : body);
 }
 
-export function createServer(deps: { config: AppConfig; auth?: BasicAuth; webDir?: string }): http.Server {
-  const { config, auth, webDir = WEB_DIR } = deps;
+export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth; webDir?: string }): http.Server {
+  const { config, db, auth, webDir = WEB_DIR } = deps;
   const readers = new Map(config.books.map((b) => [b.id, new BookReader(b)]));
 
   const readerOf = (id: string): BookReader => {
@@ -60,9 +95,147 @@ export function createServer(deps: { config: AppConfig; auth?: BasicAuth; webDir
     if (!r) throw new HttpError(404, "Unknown book");
     return r;
   };
+  const sourceOf = (reader: BookReader, rel: string): string => {
+    const raw = reader.readSection(rel);
+    if (raw === undefined) throw new HttpError(404, "File not found");
+    return raw;
+  };
+  /** LLM の処理は同時に 1 つだけ */
+  let running = false;
+
+  function section(reader: BookReader, rel: string): Section {
+    const { id, dir } = reader.config;
+    const raw = sourceOf(reader, rel);
+    const source = normalize(raw);
+    return {
+      path: rel,
+      html: renderMarkdown(source, { bookId: id, bookDir: dir, path: rel }),
+      source,
+      version: versionOf(raw),
+      headings: headingRanges(source),
+      findings: db.findings(id, rel).map((f) => ({ ...f, line: locateQuote(source, f.quote) })),
+      history: db.history(id, rel),
+    };
+  }
+
+  async function run(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    if (!config.llm) throw new HttpError(404, 'The LLM is not configured. Add "llm" to config.json');
+    const r = check<RunRequest>(body, { path: "string", version: "string", prompt: "string", instructions: "string", start: "number", end: "number" });
+    const prompt = PROMPTS.find((p) => p.id === r.prompt);
+    if (!prompt) throw new HttpError(400, "Unknown prompt");
+    if (running) throw new HttpError(409, "The LLM is busy with another request. Wait for it to finish");
+    running = true;
+    try {
+      const book = await reader.read(false);
+      const raw = sourceOf(reader, r.path);
+      if (versionOf(raw) !== r.version) throw new HttpError(409, "The file was changed. The page now shows the new text; choose the target again");
+      const source = normalize(raw);
+      if (r.start < 1 || r.end < r.start || r.end > source.split("\n").length) throw new HttpError(400, "Bad target");
+
+      const stop = new AbortController();
+      res.on("close", () => stop.abort());
+      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+      res.flushHeaders();
+      const emit = (e: RunEvent) => void (stop.signal.aborted || res.write(JSON.stringify(e) + "\n"));
+      try {
+        const result = await runAssist(
+          config.llm,
+          {
+            prompt,
+            instructions: r.instructions,
+            source,
+            start: r.start,
+            end: r.end,
+            bookTitle: book.title,
+            toc: book.entries.map((e) => `${"  ".repeat(e.level - 1)}${e.path === r.path ? "▶" : "-"} ${e.title}`),
+            style: reader.readStyle(),
+          },
+          stop.signal,
+          emit,
+        );
+        if ("findings" in result) {
+          const id = reader.config.id;
+          const old = db.findings(id, r.path);
+          // 同じ範囲の、まだ対応していない前の指摘は入れ替える。「対応しない」とした指摘は出し直さない
+          const stale = old.filter((f) => {
+            const line = locateQuote(source, f.quote);
+            return f.status === "open" && (line === null || (line >= r.start && line <= r.end));
+          });
+          const fresh = result.findings.filter((f) => !old.some((o) => o.status === "dismissed" && o.quote === f.quote && o.kind === f.kind));
+          db.saveFindings(id, r.path, stale.map((f) => f.id), fresh);
+          emit({ type: "findings", count: fresh.length });
+        } else if ("raw" in result) emit({ type: "raw", text: result.raw });
+        else emit({ type: "proposals", proposals: result.proposals });
+      } catch (e) {
+        if (stop.signal.aborted) return;
+        if (!(e instanceof LlmError)) console.error("[error] run:", e);
+        else console.warn(`[llm] ${e.message}`);
+        emit({ type: "error", message: e instanceof LlmError ? e.message : "Internal server error. See the server log for details." });
+      }
+      res.end();
+    } finally {
+      running = false;
+    }
+  }
+
+  function apply(reader: BookReader, body: Record<string, unknown>): ApplyResponse {
+    const r = check<ApplyRequest>(body, { path: "string", version: "string", line: "number", original: "string", replacement: "string", tool: "string" });
+    if (!["compose", "polish", "edit"].includes(r.tool)) throw new HttpError(400, "Bad request: tool");
+    const before = sourceOf(reader, r.path);
+    const done = replaceLines(before, r.original, normalize(r.replacement), versionOf(before) === r.version ? r.line : undefined);
+    if (!done) throw new HttpError(409, "The original text was changed or appears more than once, so nothing was written. Edit the file by hand");
+    reader.writeSection(r.path, done.raw);
+    const historyId = db.addHistory(reader.config.id, r.path, r.tool, { original: r.original, replacement: normalize(r.replacement), before, after: done.raw });
+    return { version: versionOf(done.raw), line: done.line, exact: done.exact, historyId };
+  }
+
+  /** 取り込みを戻す。そのあとで変わっていなければ元の中身に、変わっていれば取り込んだ箇所だけを戻す */
+  function undo(reader: BookReader, body: Record<string, unknown>): { version: string } {
+    const { id } = check<{ id: number }>(body, { id: "number" });
+    const h = db.historyRow(reader.config.id, id);
+    if (!h || h.undone) throw new HttpError(404, "Nothing to undo");
+    const now = sourceOf(reader, h.path);
+    const raw = now === h.after ? h.before : replaceLines(now, h.replacement, h.original)?.raw;
+    if (raw === undefined) throw new HttpError(409, "The text was changed after that, so it was not undone. Edit the file by hand");
+    reader.writeSection(h.path, raw);
+    db.markUndone(id);
+    return { version: versionOf(raw) };
+  }
+
+  async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
+    if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, "Forbidden origin");
+    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|status)$/.exec(pathname);
+    if (!m) throw new HttpError(404, "Not found");
+    const reader = readerOf(m[1]!);
+    const body = await readJson(req);
+    switch (m[2]) {
+      case "run":
+        return await run(reader, body, res);
+      case "apply":
+        return sendJson(res, 200, apply(reader, body));
+      case "undo":
+        return sendJson(res, 200, undo(reader, body));
+      case "finding": {
+        const r = check<{ id: number; status: string }>(body, { id: "number", status: "string" });
+        if (!["open", "done", "dismissed"].includes(r.status)) throw new HttpError(400, "Bad request: status");
+        if (!db.setFindingStatus(reader.config.id, r.id, r.status as FindingStatus)) throw new HttpError(404, "Unknown finding");
+        return sendJson(res, 200, {});
+      }
+      default: {
+        const r = check<{ path: string; status: string }>(body, { path: "string", status: "string" });
+        if (r.status !== "" && !STATUSES.includes(r.status as Status)) throw new HttpError(400, "Bad request: status");
+        sourceOf(reader, r.path);
+        try {
+          reader.setStatus(r.path, r.status as Status | "");
+        } catch (e) {
+          throw new HttpError(409, (e as Error).message);
+        }
+        return sendJson(res, 200, {});
+      }
+    }
+  }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
     const url = new URL(req.url ?? "/", "http://localhost");
     let pathname: string;
     try {
@@ -70,20 +243,18 @@ export function createServer(deps: { config: AppConfig; auth?: BasicAuth; webDir
     } catch {
       throw new HttpError(400, "Bad URL");
     }
+    if (req.method === "POST") return await handlePost(req, res, pathname);
+    if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
 
     if (pathname === "/api/books") {
       const books = await Promise.all([...readers.values()].map((r) => r.summary()));
-      return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec } satisfies BooksResponse);
+      return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec, llm: config.llm !== undefined } satisfies BooksResponse);
     }
     const api = /^\/api\/books\/([^/]+)(\/section)?$/.exec(pathname);
     if (api) {
       const reader = readerOf(api[1]!);
       if (!api[2]) return sendJson(res, 200, await reader.read());
-      const rel = url.searchParams.get("path") ?? "";
-      const src = reader.readSection(rel);
-      if (src === undefined) throw new HttpError(404, "File not found");
-      const html = renderMarkdown(src, { bookId: reader.config.id, bookDir: reader.config.dir, path: rel });
-      return sendJson(res, 200, { path: rel, html } satisfies Section);
+      return sendJson(res, 200, section(reader, url.searchParams.get("path") ?? ""));
     }
 
     const image = /^\/files\/([^/]+)\/(.+)$/s.exec(pathname);

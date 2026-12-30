@@ -8,6 +8,7 @@
   --accent: light-dark(#285f80, #8bbcd9);
   --warn: light-dark(#9a4a12, #eba775);
   --mark: light-dark(#fbeebf, #4a4122);
+  --added: light-dark(#d5ecd2, #2c4a2d);
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 system-ui, "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
@@ -56,7 +57,7 @@ td.level3 { padding-left: 3rem; }
 .findings li { padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .place { display: block; font-size: .85rem; }
 
-.section { display: grid; grid-template-columns: minmax(0, 46rem) minmax(14rem, 20rem); gap: 2rem; justify-content: center; }
+.section { display: grid; grid-template-columns: minmax(0, 46rem) minmax(16rem, 22rem); gap: 2rem; justify-content: center; }
 .section .file { font-size: .85rem; margin: 0 0 .5rem; overflow-wrap: anywhere; }
 aside { position: sticky; top: 1.5rem; align-self: start; max-height: calc(100vh - 3rem); overflow-y: auto; font-size: .9rem; }
 aside h2 { font-size: .95rem; margin: 0 0 .25rem; }
@@ -76,6 +77,44 @@ aside h2:not(:first-child) { margin-top: 1.5rem; }
 .missing-image { color: var(--warn); border: 1px dashed currentColor; padding: .3rem .6rem; }
 .target { background: var(--mark); box-shadow: 0 0 0 .5rem var(--mark); }
 
+button, select, textarea { font: inherit; color: inherit; }
+.actions button, .running button { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: .2rem .7rem; cursor: pointer; }
+.actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+button:disabled { opacity: .5; cursor: default; }
+select, textarea { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: .25rem .4rem; max-width: 100%; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0; }
+.field { display: block; margin: 0 0 .6rem; color: var(--muted); }
+.field select, .field textarea { display: block; width: 100%; color: var(--text); }
+.hint { font-size: .85rem; margin: .25rem 0 1rem; }
+.status { font-size: .8rem; color: var(--muted); }
+.status.done { color: var(--accent); }
+.section .file { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.section .file label { white-space: nowrap; }
+aside .tabs { margin-top: 0; }
+aside blockquote { margin: .25rem 0; padding-left: .6rem; border-left: 3px solid var(--line); }
+aside .findings p { margin: .25rem 0; }
+.suggestion::before { content: "→ "; color: var(--muted); }
+.excerpt { white-space: pre-wrap; }
+details { margin-top: 1rem; }
+summary { cursor: pointer; }
+.running { border: 1px solid var(--line); background: var(--paper); padding: .75rem 1rem; margin-bottom: 1rem; }
+.running p { margin: 0; }
+.running pre { max-height: 20rem; overflow-y: auto; margin: .5rem 0 0; }
+.running pre, .diff, .compare span { white-space: pre-wrap; overflow-wrap: anywhere; font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif; font-size: 1.05rem; line-height: 1.8; }
+.edit textarea { width: 100%; font-size: 1.05rem; line-height: 1.8; }
+.bar { position: sticky; top: 0; background: var(--bg); padding: .5rem 0; margin: 0; z-index: 1; }
+.hunk { background: var(--paper); border: 1px solid var(--line); padding: 1rem; margin-bottom: 1rem; }
+.hunk.accepted, .hunk.rejected { opacity: .65; }
+del { color: var(--warn); }
+ins { background: var(--added); text-decoration: none; }
+.cautions { margin: .5rem 0; padding-left: 1.2rem; color: var(--warn); font-size: .9rem; }
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.compare section { background: var(--paper); border: 1px solid var(--line); padding: 1rem; }
+.compare h2 { font-size: 1rem; margin: 0 0 .5rem; }
+.compare label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem; margin-bottom: 1rem; }
+.compare .off span { color: var(--muted); }
+.compare input { margin-top: .6rem; }
+
 @media (max-width: 75rem) {
   .section { grid-template-columns: minmax(0, 46rem); }
   aside { position: static; max-height: none; }
@@ -85,4 +124,5 @@ aside h2:not(:first-child) { margin-top: 1.5rem; }
   nav { position: static; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .layout > main { padding: 1rem; }
   .manuscript { padding: 1.5rem 1.2rem; }
+  .compare { grid-template-columns: minmax(0, 1fr); }
 }

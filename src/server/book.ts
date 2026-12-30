@@ -5,10 +5,11 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { Book, BookSummary, Entry, Problem, Todo } from "../shared/types.ts";
+import { STATUSES, type Book, type BookSummary, type Entry, type Problem, type Status, type Todo } from "../shared/types.ts";
 import type { BookConfig } from "./config.ts";
 import { parseManuscript, type Parsed } from "./markdown.ts";
 import { IMAGE_TYPES, resolveRef } from "./refs.ts";
+import { writeFileAtomic } from "./source.ts";
 
 const run = promisify(execFile);
 const FILE_NAME = /^(\d{2})(\d{2})(\d{2})_.+\.md$/;
@@ -80,10 +81,11 @@ interface Meta {
   title: string;
   author: string;
   kind: Book["kind"];
+  status: Record<string, unknown>;
 }
 
 function readMeta(dir: string, problems: Problem[]): Meta {
-  const meta: Meta = { title: path.basename(dir), author: "", kind: "" };
+  const meta: Meta = { title: path.basename(dir), author: "", kind: "", status: {} };
   let text: string;
   try {
     text = fs.readFileSync(path.join(dir, "book.json"), "utf8");
@@ -103,11 +105,12 @@ function readMeta(dir: string, problems: Problem[]): Meta {
     bad("must be an object");
     return meta;
   }
-  const { title, author, kind } = raw as Record<string, unknown>;
+  const { title, author, kind, status } = raw as Record<string, unknown>;
   if (typeof title === "string" && title.trim()) meta.title = title.trim();
   if (typeof author === "string") meta.author = author.trim();
   if (kind === "technical" || kind === "essay") meta.kind = kind;
   else if (kind !== undefined) bad('kind must be "technical" or "essay"');
+  if (typeof status === "object" && status !== null) meta.status = status as Record<string, unknown>;
   return meta;
 }
 
@@ -192,9 +195,12 @@ export class BookReader {
       entries: [], problems, todoList: [], git: null,
     };
     let files: { path: string; code: string }[];
+    let status: Record<string, unknown>;
     try {
       files = listFiles(dir, problems);
-      Object.assign(base, readMeta(dir, problems));
+      const meta = readMeta(dir, problems);
+      status = meta.status;
+      Object.assign(base, { title: meta.title, author: meta.author, kind: meta.kind });
     } catch (e) {
       return { ...base, error: `Cannot read the book: ${(e as Error).message}` };
     }
@@ -224,6 +230,7 @@ export class BookReader {
         warnings: 0,
         todos: parsed.todos.length,
         changed: git?.changed.has(f.path) ?? false,
+        status: STATUSES.find((s) => s === status[f.path]) ?? "",
       });
     }
     for (const e of entries) e.warnings = problems.filter((p) => p.path === e.path && p.severity === "warning").length;
@@ -251,7 +258,41 @@ export class BookReader {
     if (!chapter || !name || rest.length || !CHAPTER_DIR.test(chapter) || !FILE_NAME.test(name) || /[\\\0]/.test(rel)) return undefined;
     const file = path.join(this.config.dir, rel);
     // 一覧と同じく、シンボリックリンクは読まない
+    if (!fs.lstatSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory()) return undefined;
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
     return fs.readFileSync(file, "utf8");
+  }
+
+  /** readSection で読めたファイルにだけ使う */
+  writeSection(rel: string, raw: string): void {
+    writeFileAtomic(path.join(this.config.dir, rel), raw);
+  }
+
+  /** 文体・表記の決まり。なければ "" */
+  readStyle(): string {
+    try {
+      return fs.readFileSync(path.join(this.config.dir, "style.md"), "utf8").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  /** 節の状態を book.json に書く。ほかの項目は残す。"" なら状態を消す */
+  setStatus(rel: string, status: Status | ""): void {
+    const file = path.join(this.config.dir, "book.json");
+    let raw: unknown = {};
+    if (fs.existsSync(file)) {
+      try {
+        raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+      } catch {
+        raw = undefined;
+      }
+    }
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("book.json is broken. Fix it first");
+    const book = raw as { status?: Record<string, string> };
+    const next = { ...book.status };
+    if (status) next[rel] = status;
+    else delete next[rel];
+    writeFileAtomic(file, JSON.stringify({ ...book, status: Object.fromEntries(Object.entries(next).sort(([a], [b]) => (a < b ? -1 : 1))) }, null, 2) + "\n");
   }
 }

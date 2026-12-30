@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parsePasswordHash, type AuthConfig } from "./auth.ts";
+import type { LlmConfig } from "./llm.ts";
 
 export interface BookConfig {
   /** 画面の URL に使う ID */
@@ -18,6 +19,10 @@ export interface AppConfig {
   books: BookConfig[];
   /** 画面がファイルの変更を確かめる間隔（秒）。0 なら確かめない */
   syncIntervalSec: number;
+  /** 指摘と履歴の SQLite を置くディレクトリ（絶対パス） */
+  dataDir: string;
+  /** なければ整理・レビュー・推敲は使えない */
+  llm?: LlmConfig;
 }
 
 export const DEFAULT_PORT = 4000;
@@ -42,7 +47,7 @@ function resolveDir(baseDir: string, dir: string): string {
 
 export function parseConfig(raw: unknown, baseDir: string): AppConfig {
   if (!isObject(raw)) throw new ConfigError("config: must be an object");
-  const cfg: AppConfig = { server: { host: "0.0.0.0", port: DEFAULT_PORT }, books: [], syncIntervalSec: 10 };
+  const cfg: AppConfig = { server: { host: "0.0.0.0", port: DEFAULT_PORT }, books: [], syncIntervalSec: 10, dataDir: path.resolve(baseDir, "data") };
 
   if (raw.server !== undefined) {
     if (!isObject(raw.server)) throw new ConfigError("config.server: must be an object");
@@ -84,7 +89,33 @@ export function parseConfig(raw: unknown, baseDir: string): AppConfig {
     if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw new ConfigError("config.syncIntervalSec: must be a number of 0 or more");
     cfg.syncIntervalSec = n;
   }
+  if (raw.dataDir !== undefined) cfg.dataDir = resolveDir(baseDir, str(raw.dataDir, "config.dataDir"));
+  if (raw.llm !== undefined) cfg.llm = parseLlm(raw.llm);
   return cfg;
+}
+
+function parseLlm(v: unknown): LlmConfig {
+  if (!isObject(v)) throw new ConfigError("config.llm: must be an object");
+  const text = (key: string): string => {
+    const x = v[key] ?? "";
+    if (typeof x !== "string") throw new ConfigError(`config.llm.${key}: must be a string`);
+    return x;
+  };
+  const num = (key: string, def: number, min: number, max: number): number => {
+    const x = v[key] ?? def;
+    if (typeof x !== "number" || !(x >= min && x <= max)) throw new ConfigError(`config.llm.${key}: must be a number between ${min} and ${max}`);
+    return x;
+  };
+  const baseUrl = str(v.baseUrl, "config.llm.baseUrl").replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/]+/.test(baseUrl)) throw new ConfigError('config.llm.baseUrl: must be a URL like "http://localhost:1234/v1"');
+  return {
+    baseUrl,
+    model: text("model"),
+    apiKey: text("apiKey"),
+    temperature: num("temperature", 0.3, 0, 2),
+    timeoutSec: num("timeoutSec", 600, 1, 7200),
+    contextTokens: num("contextTokens", 8192, 2048, 10_000_000),
+  };
 }
 
 export function loadConfig(file: string): AppConfig {

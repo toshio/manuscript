@@ -4,6 +4,7 @@
 
 import path from "node:path";
 import { Marked, type Token, type Tokens } from "marked";
+import type { HeadingRange } from "../shared/types.ts";
 import { IMAGE_TYPES, resolveRef } from "./refs.ts";
 
 export function escapeHtml(s: string): string {
@@ -27,12 +28,12 @@ function filterHtml(s: string): string {
     .join("");
 }
 
-/** 最上位のブロックと、その先頭の行番号 */
-export function lexBlocks(src: string): { token: Token; line: number }[] {
+/** 最上位のブロックと、その先頭・最後の行番号 */
+export function lexBlocks(src: string): { token: Token; line: number; end: number }[] {
   const tokens = new Marked({ gfm: true }).lexer(src.replace(/^\uFEFF/, ""));
   let line = 1;
   return tokens.map((token) => {
-    const at = { token, line };
+    const at = { token, line, end: line + token.raw.replace(/\n+$/, "").split("\n").length - 1 };
     line += token.raw.split("\n").length - 1;
     return at;
   });
@@ -127,6 +128,18 @@ export function parseManuscript(src: string): Parsed {
   };
 }
 
+/** 見出しごとの範囲。LLM に渡す対象を選ぶのに使う */
+export function headingRanges(src: string): HeadingRange[] {
+  const blocks = lexBlocks(src).filter((b) => b.token.type !== "space");
+  return blocks.flatMap((b, i) => {
+    if (b.token.type !== "heading") return [];
+    const { depth, tokens } = b.token as Tokens.Heading;
+    const next = blocks.findIndex((x, j) => j > i && x.token.type === "heading" && (x.token as Tokens.Heading).depth <= depth);
+    const last = blocks[(next < 0 ? blocks.length : next) - 1]!;
+    return [{ title: plainText(tokens).trim(), depth, start: b.line, end: last.end }];
+  });
+}
+
 export interface RenderContext {
   bookId: string;
   bookDir: string;
@@ -169,6 +182,6 @@ export function renderMarkdown(src: string, ctx: RenderContext): string {
   });
   return lexBlocks(src)
     .filter((b) => b.token.type !== "space" && b.token.type !== "def")
-    .map((b) => `<div data-line="${b.line}">${marked.parser([b.token])}</div>`)
+    .map((b) => `<div data-line="${b.line}" data-end="${b.end}">${marked.parser([b.token])}</div>`)
     .join("\n");
 }

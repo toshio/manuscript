@@ -7,6 +7,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { BasicAuth, hashPassword } from "../src/server/auth.ts";
 import { ConfigError, parseConfig } from "../src/server/config.ts";
+import { Db } from "../src/server/db.ts";
 import { createServer } from "../src/server/server.ts";
 import { makeBook } from "./fixture.ts";
 
@@ -28,7 +29,7 @@ const get = (p: string, headers: Record<string, string> = {}, method = "GET") =>
 before(async () => {
   fs.writeFileSync(path.join(dir, "secret.txt"), "x");
   fs.symlinkSync("/etc/hostname", path.join(dir, "030000_Document/030100_Paper/link.jpg"));
-  server = createServer({ config: parseConfig({ books: [{ id: "b", dir }] }, "/") });
+  server = createServer({ config: parseConfig({ books: [{ id: "b", dir }] }, "/"), db: new Db(":memory:") });
   port = await listen(server);
 });
 after(() => {
@@ -66,12 +67,12 @@ test("本の外や、本文・画像でないファイルは返さない", async
 
 test("Host と、使えないメソッドを断る", async () => {
   assert.equal((await get("/api/books", { Host: "evil.example" })).status, 403);
-  assert.equal((await get("/api/books", {}, "POST")).status, 405);
+  assert.equal((await get("/api/books", {}, "PUT")).status, 405);
 });
 
 test("BASIC 認証", async () => {
   const auth = new BasicAuth({ user: "me", passwordHash: await hashPassword("password1") });
-  const s = createServer({ config: parseConfig({ books: [] }, "/"), auth });
+  const s = createServer({ config: parseConfig({ books: [] }, "/"), db: new Db(":memory:"), auth });
   const main = port;
   port = await listen(s);
   try {
@@ -88,5 +89,8 @@ test("設定", () => {
   assert.equal(cfg.server.port, 4000);
   assert.deepEqual(cfg.books.map((b) => b.dir), [path.join(os.homedir(), "x"), "/base/y"]);
   assert.throws(() => parseConfig({ books: [{ id: "a", dir: "x" }, { id: "a", dir: "y" }] }, "/"), ConfigError);
+  assert.equal(cfg.llm, undefined);
+  assert.equal(parseConfig({ llm: { baseUrl: "http://localhost:1234/v1/" } }, "/").llm!.baseUrl, "http://localhost:1234/v1");
+  assert.throws(() => parseConfig({ llm: { baseUrl: "localhost" } }, "/"), ConfigError);
   assert.throws(() => parseConfig({ books: [{ id: "a/b", dir: "x" }] }, "/"), ConfigError);
 });

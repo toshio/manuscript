@@ -1,0 +1,101 @@
+// レビューの指摘と、取り込みの履歴（SQLite）。消しても原稿には影響しない。
+
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { FindingStatus, HistoryItem, NewFinding } from "../shared/types.ts";
+
+/** ファイルごとに残す履歴の数 */
+const KEEP_HISTORY = 100;
+
+export interface FindingRow extends NewFinding {
+  id: number;
+  status: FindingStatus;
+}
+
+export interface HistoryRow {
+  id: number;
+  path: string;
+  original: string;
+  replacement: string;
+  before: string;
+  after: string;
+  undone: number;
+}
+
+export class Db {
+  readonly #db: DatabaseSync;
+
+  constructor(file: string) {
+    if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.#db = new DatabaseSync(file);
+    this.#db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS findings (
+        id INTEGER PRIMARY KEY, book TEXT NOT NULL, path TEXT NOT NULL,
+        kind TEXT NOT NULL, quote TEXT NOT NULL, reason TEXT NOT NULL, suggestion TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS findings_path ON findings (book, path);
+      CREATE TABLE IF NOT EXISTS history (
+        id INTEGER PRIMARY KEY, book TEXT NOT NULL, path TEXT NOT NULL, tool TEXT NOT NULL,
+        original TEXT NOT NULL, replacement TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
+        undone INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS history_path ON history (book, path);
+    `);
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  findings(book: string, file: string): FindingRow[] {
+    return this.#db
+      .prepare("SELECT id, kind, quote, reason, suggestion, status FROM findings WHERE book = ? AND path = ? ORDER BY id")
+      .all(book, file) as unknown as FindingRow[];
+  }
+
+  /** replaced（前のレビューの未対応の指摘）を消して、新しい指摘を入れる */
+  saveFindings(book: string, file: string, replaced: number[], items: NewFinding[]): void {
+    this.#db.exec("BEGIN");
+    try {
+      const del = this.#db.prepare("DELETE FROM findings WHERE id = ?");
+      for (const id of replaced) del.run(id);
+      const add = this.#db.prepare("INSERT INTO findings (book, path, kind, quote, reason, suggestion, created) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      for (const f of items) add.run(book, file, f.kind, f.quote, f.reason, f.suggestion, Date.now());
+      this.#db.exec("COMMIT");
+    } catch (e) {
+      this.#db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  setFindingStatus(book: string, id: number, status: FindingStatus): boolean {
+    return this.#db.prepare("UPDATE findings SET status = ? WHERE book = ? AND id = ?").run(status, book, id).changes > 0;
+  }
+
+  addHistory(book: string, file: string, tool: string, h: Pick<HistoryRow, "original" | "replacement" | "before" | "after">): number {
+    const { lastInsertRowid } = this.#db
+      .prepare("INSERT INTO history (book, path, tool, original, replacement, before, after, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(book, file, tool, h.original, h.replacement, h.before, h.after, Date.now());
+    this.#db
+      .prepare("DELETE FROM history WHERE book = ? AND path = ? AND id NOT IN (SELECT id FROM history WHERE book = ? AND path = ? ORDER BY id DESC LIMIT ?)")
+      .run(book, file, book, file, KEEP_HISTORY);
+    return Number(lastInsertRowid);
+  }
+
+  history(book: string, file: string): HistoryItem[] {
+    return this.#db
+      .prepare("SELECT id, tool, substr(original, 1, 80) AS excerpt, created FROM history WHERE book = ? AND path = ? AND undone = 0 ORDER BY id DESC LIMIT 20")
+      .all(book, file) as unknown as HistoryItem[];
+  }
+
+  historyRow(book: string, id: number): HistoryRow | undefined {
+    return this.#db.prepare("SELECT * FROM history WHERE book = ? AND id = ?").get(book, id) as unknown as HistoryRow | undefined;
+  }
+
+  markUndone(id: number): void {
+    this.#db.prepare("UPDATE history SET undone = 1 WHERE id = ?").run(id);
+  }
+}

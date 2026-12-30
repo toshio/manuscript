@@ -1,10 +1,8 @@
-import { memo, useEffect, useRef, useState } from "react";
-import type { Book, BooksResponse, Entry, Problem, Section, Todo } from "../shared/types.ts";
+import { useEffect, useState } from "react";
+import type { Book, BooksResponse } from "../shared/types.ts";
+import { date, num, plural, ProblemList, StatusLabel, TodoList } from "./common.tsx";
 import { href, useApi, useRoute } from "./hooks.ts";
-
-const num = (n: number) => n.toLocaleString("en-US");
-const plural = (n: number, one: string) => `${num(n)} ${one}${n === 1 ? "" : "s"}`;
-const date = (ms: number) => (ms ? new Date(ms).toLocaleString("sv-SE").slice(0, 16) : "–");
+import { SectionView } from "./SectionView.tsx";
 
 export function App() {
   const route = useRoute();
@@ -13,7 +11,7 @@ export function App() {
   if (books.error) return <Message text={books.error} />;
   if (!books.data) return <Message text="Loading…" />;
   if (!route.bookId) return <BooksPage interval={interval} />;
-  return <BookPage key={route.bookId} id={route.bookId} path={route.path} line={route.line} interval={interval} />;
+  return <BookPage key={route.bookId} id={route.bookId} path={route.path} line={route.line} interval={interval} llm={books.data.llm} />;
 }
 
 function Message({ text }: { text: string }) {
@@ -51,8 +49,8 @@ function BooksPage({ interval }: { interval: number }) {
   );
 }
 
-function BookPage({ id, path, line, interval }: { id: string; path: string | undefined; line: number | undefined; interval: number }) {
-  const { data: book, error } = useApi<Book>(`/api/books/${encodeURIComponent(id)}`, interval);
+function BookPage({ id, path, line, interval, llm }: { id: string; path: string | undefined; line: number | undefined; interval: number; llm: boolean }) {
+  const { data: book, error, reload } = useApi<Book>(`/api/books/${encodeURIComponent(id)}`, interval);
   const entry = book?.entries.find((e) => e.path === path);
   const title = book ? (entry ? `${entry.title} – ${book.title}` : book.title) : "Manuscript";
   useEffect(() => {
@@ -78,7 +76,7 @@ function BookPage({ id, path, line, interval }: { id: string; path: string | und
       </nav>
       <main>
         {(error ?? book.error) && <p className="error">{error ?? book.error}</p>}
-        {path ? <SectionView key={path} book={book} path={path} entry={entry} line={line} interval={interval} /> : <Overview book={book} />}
+        {path ? <SectionView key={path} book={book} path={path} entry={entry} line={line} interval={interval} llm={llm} onChange={reload} /> : <Overview book={book} />}
       </main>
     </div>
   );
@@ -116,7 +114,7 @@ function ContentsTable({ book }: { book: Book }) {
     <div className="table-wrap">
       <table>
         <thead>
-          <tr><th>File</th><th>Title</th><th className="n">Characters</th><th className="n">Warnings</th><th className="n">★</th><th>Updated</th></tr>
+          <tr><th>File</th><th>Title</th><th>Status</th><th className="n">Characters</th><th className="n">Warnings</th><th className="n">★</th><th>Updated</th></tr>
         </thead>
         <tbody>
           {book.entries.map((e) => (
@@ -126,6 +124,7 @@ function ContentsTable({ book }: { book: Book }) {
                 <a href={href(book.id, e.path)}>{e.title}</a>
                 {e.changed && <span className="changed"> uncommitted</span>}
               </td>
+              <td><StatusLabel status={e.status} /></td>
               <td className="n">{num(e.chars)}</td>
               <td className="n">{e.warnings || ""}</td>
               <td className="n">{e.todos || ""}</td>
@@ -134,95 +133,6 @@ function ContentsTable({ book }: { book: Book }) {
           ))}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-/** 本文を開けるのは目次にあるファイルだけ。ディレクトリなどへの指摘は文字で出す */
-function Place({ bookId, path, line, showPath }: { bookId: string; path?: string | undefined; line?: number | undefined; showPath: boolean }) {
-  if (!path) return null;
-  const label = showPath ? `${path}${line ? `:${line}` : ""}` : `Line ${line ?? 1}`;
-  return line ? <a className="place" href={href(bookId, path, line)}>{label}</a> : <span className="place">{label}</span>;
-}
-
-function ProblemList({ bookId, problems, showPath = false }: { bookId: string; problems: Problem[]; showPath?: boolean }) {
-  if (problems.length === 0) return <p className="muted">No problems found.</p>;
-  return (
-    <ul className="findings">
-      {problems.map((p, i) => (
-        <li key={i}>
-          <span className={`badge ${p.severity}`}>{p.severity}</span> {p.message}
-          <Place bookId={bookId} path={p.path} line={p.line} showPath={showPath} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function TodoList({ bookId, todos, showPath = false }: { bookId: string; todos: Todo[]; showPath?: boolean }) {
-  if (todos.length === 0) return <p className="muted">No ★ marks.</p>;
-  return (
-    <ul className="findings">
-      {todos.map((t, i) => (
-        <li key={i}>
-          {t.text}
-          <Place bookId={bookId} path={t.path} line={t.line} showPath={showPath} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-const Manuscript = memo(function Manuscript({ html }: { html: string }) {
-  return <article className="manuscript" dangerouslySetInnerHTML={{ __html: html }} />;
-});
-
-function SectionView({ book, path, entry, line, interval }: { book: Book; path: string; entry: Entry | undefined; line: number | undefined; interval: number }) {
-  const { data, error } = useApi<Section>(`/api/books/${encodeURIComponent(book.id)}/section?path=${encodeURIComponent(path)}`, interval);
-  const box = useRef<HTMLDivElement>(null);
-  const loaded = data !== undefined;
-
-  // 指摘の行を含むブロックへ移る（自動の読み直しでは動かさない）
-  useEffect(() => {
-    if (!loaded) return;
-    if (!line) {
-      scrollTo(0, 0);
-      return;
-    }
-    const blocks = [...(box.current?.querySelectorAll<HTMLElement>("[data-line]") ?? [])];
-    const target = blocks.findLast((b) => Number(b.dataset.line) <= line);
-    if (!target) return;
-    target.scrollIntoView({ block: "center" });
-    target.classList.add("target");
-    return () => target.classList.remove("target");
-  }, [line, loaded]);
-
-  const i = book.entries.findIndex((e) => e.path === path);
-  const prev = i > 0 ? book.entries[i - 1] : undefined;
-  const next = i >= 0 ? book.entries[i + 1] : undefined;
-  const problems = book.problems.filter((p) => p.path === path);
-  const todos = book.todoList.filter((t) => t.path === path);
-  return (
-    <div className="section">
-      <div ref={box}>
-        <p className="muted file">
-          {path}
-          {entry && ` · ${plural(entry.chars, "character")}`}
-          {entry?.changed && <span className="changed"> uncommitted</span>}
-        </p>
-        {error && <p className="error">{error}</p>}
-        {data ? <Manuscript html={data.html} /> : !error && <p>Loading…</p>}
-        <div className="pager">
-          {prev ? <a href={href(book.id, prev.path)}>← {prev.title}</a> : <span />}
-          {next && <a href={href(book.id, next.path)}>{next.title} →</a>}
-        </div>
-      </div>
-      <aside>
-        <h2>Problems</h2>
-        <ProblemList bookId={book.id} problems={problems} />
-        <h2>To-do ★</h2>
-        <TodoList bookId={book.id} todos={todos} />
-      </aside>
     </div>
   );
 }
