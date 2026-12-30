@@ -1,0 +1,15 @@
+# Claude Code の個人用設定
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Node.js
+node_modules/
+
+# 画面のビルドの出力
+/dist/
+
+# 設定（PC ごとに違う。BASIC 認証のハッシュも含む）
+/config.json
+
+# アプリのデータ（レビューの指摘や取り込みの履歴。次の段階で使う）
+/data/

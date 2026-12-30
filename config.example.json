@@ -1,0 +1,10 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 4000
+  },
+  "books": [
+    { "id": "my-book", "dir": "~/books/my-book" }
+  ],
+  "syncIntervalSec": 10
+}
