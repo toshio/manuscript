@@ -22,11 +22,9 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts`・`ideas.ts`・`check.ts` の `RULES`・`*_RULES`
 - `test/` : テスト（node:test）。`test/fake-llm.ts` が LLM のまねをするサーバー。`test/fixture.ts` がテスト用の小さな本
 - `scripts/` : ビルドなどのスクリプト
-- `.container/crontab` : 定期実行の設定
-- `.container/services.conf` : コンテナ起動時に常駐させるプログラムの設定
-- `.container/web.json` : http://localhost:8000/ で公開する Web サービスの設定
+- `.container/web.json` : http://localhost:8000/ の一覧に、ホストで動くこのアプリへのリンクを載せる設定（ポートを変えたら直す）
 - `.container/allowed_domains.txt` : このプロジェクトで使う外部ドメインの許可リスト（ホストで `squid-apply` を実行して反映）
-- `.claude/` : このプロジェクト専用の Claude Code の設定（スキル、権限など）
+- `.claude/` : このプロジェクト専用の Claude Code の設定（権限など）
 
 ## よく使うコマンド
 

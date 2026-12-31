@@ -1,12 +1,11 @@
 {
   "_comment": [
-    "http://localhost:8000/<path>/ を app コンテナの <port> 番に転送する設定 (Basic 認証付き)。",
-    "routes に追加して workspace-sync を実行すると、数秒で公開される。",
-    "path: 公開するパス (省略時は /manuscript)。英数字と . _ ~ - のみ。",
-    "port: services.conf で起動したサービスのポート。サービスは 0.0.0.0 で待ち受けること。",
-    "strip_prefix: true なら path を取り除いて転送する (/manuscript/abc -> /abc)。省略時は false。",
-    "例: {\"path\": \"/manuscript\", \"port\": 8100, \"strip_prefix\": true}",
-    "詳しくは /workspace/README.md「Web インタフェース」"
+    "ホスト (WSL) で動くこのアプリを、http://localhost:8000/ の一覧に「ホストのアプリ」として載せる設定。",
+    "title は一覧に表示する名前、url はアプリの URL (http://localhost:<ポート>/... に限る)。",
+    "config.json のポートを変えたら、ここの url も直して、開発用のコンテナで workspace-sync を実行する。",
+    "詳しくは /workspace/README.md「ホストで動くアプリ」"
   ],
-  "routes": []
+  "links": [
+    { "title": "manuscript", "url": "http://localhost:4000/" }
+  ]
 }
