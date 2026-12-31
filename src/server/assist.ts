@@ -7,7 +7,7 @@ import { KINDS, PROMPTS, type Kind, type NewFinding, type Proposal, type RunEven
 import { chat, cleanAnswer, estimateTokens, LlmError, type LlmConfig } from "./llm.ts";
 import { lexBlocks } from "./markdown.ts";
 
-const PROMPT_DIR = path.resolve(import.meta.dirname, "../../prompts");
+export const PROMPT_DIR = path.resolve(import.meta.dirname, "../../prompts");
 
 /** 差分や指摘を取り出せるように、どのプロンプトの後ろにも付ける決まり */
 const RULES: Record<Task, string> = {

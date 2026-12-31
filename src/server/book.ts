@@ -24,6 +24,12 @@ export function headingNumber(title: string): string[] | undefined {
   return m ? m[1]!.split(".") : undefined;
 }
 
+/** 見出しの先頭の番号を除いた題名 */
+export function stripHeadingNumber(title: string): string {
+  if (!headingNumber(title)) return title;
+  return title.normalize("NFKC").replace(/^(第\s*[^章]+章|[\dx.]+)\s*/i, "").trim();
+}
+
 function fromKanji(s: string): number {
   const digit = (c: string | undefined) => (c ? "一二三四五六七八九".indexOf(c) + 1 : 0);
   const i = s.indexOf("十");
@@ -115,7 +121,7 @@ function readMeta(dir: string, problems: Problem[]): Meta {
 }
 
 /** 章のディレクトリから本文のファイルを集める。名前の決まりに合わないものは problems に入れる */
-function listFiles(dir: string, problems: Problem[]): { path: string; code: string }[] {
+export function listFiles(dir: string, problems: Problem[]): { path: string; code: string }[] {
   const warn = (code: string, message: string, p: string) => problems.push({ severity: "warning", code, message, path: p });
   const files: { path: string; code: string }[] = [];
   const chapters = fs
@@ -275,6 +281,24 @@ export class BookReader {
     } catch {
       return "";
     }
+  }
+
+  /** ファイル名の変更に合わせて、book.json の状態の名前を変える。変えたら true */
+  renameStatus(renames: { from: string; to: string }[]): boolean {
+    const file = path.join(this.config.dir, "book.json");
+    let raw: { status?: Record<string, unknown> } | null;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as typeof raw;
+    } catch {
+      // 壊れている book.json には触らない
+      return false;
+    }
+    const map = new Map(renames.map((m) => [m.from, m.to]));
+    const status = raw?.status;
+    if (typeof status !== "object" || status === null || !Object.keys(status).some((k) => map.has(k))) return false;
+    const next = Object.entries(status).map(([k, v]) => [map.get(k) ?? k, v] as const);
+    writeFileAtomic(file, JSON.stringify({ ...raw, status: Object.fromEntries(next.sort(([a], [b]) => (a < b ? -1 : 1))) }, null, 2) + "\n");
+    return true;
   }
 
   /** 節の状態を book.json に書く。ほかの項目は残す。"" なら状態を消す */

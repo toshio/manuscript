@@ -28,6 +28,8 @@ export class LlmError extends Error {
 
 export interface ChatInput {
   system: string;
+  /** これまでの対話 */
+  history?: { role: "user" | "assistant"; content: string }[];
   user: string;
   /** 出力の形（JSON Schema） */
   schema?: object;
@@ -50,6 +52,7 @@ export async function chat(cfg: LlmConfig, input: ChatInput, signal: AbortSignal
     ...(cfg.model ? { model: cfg.model } : {}),
     messages: [
       { role: "system", content: input.system },
+      ...(input.history ?? []),
       { role: "user", content: input.user },
     ],
     temperature: cfg.temperature,

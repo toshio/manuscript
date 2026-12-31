@@ -120,14 +120,15 @@ export function SectionView({ book, path, entry, line, interval, llm, onChange }
     setRunning({ stop, text: "", task });
     try {
       const body = { path, version: data.version, prompt: prompts[task], instructions, start: range.start, end: range.end };
-      await runTask(book.id, body, stop.signal, (e) => {
+      await runTask(book.id, "run", body, stop.signal, (e) => {
         if (e.type === "text") setRunning((r) => r && { ...r, text: r.text + e.text });
         else if (e.type === "notice") setNotices((n) => [...n, e.message]);
         else if (e.type === "raw") setRaw(e.text);
         else if (e.type === "error") setFailure(e.message);
         else if (e.type === "findings") {
           if (e.count === 0) setNotices((n) => [...n, "The review found nothing to point out"]);
-        } else if (e.proposals.length === 0) setNotices((n) => [...n, "No changes were suggested"]);
+        } else if (e.type !== "proposals") return;
+        else if (e.proposals.length === 0) setNotices((n) => [...n, "No changes were suggested"]);
         else {
           setEditing(undefined);
           setResult({ task: task === "compose" ? "compose" : "polish", version: data.version, items: e.proposals.map((p) => ({ ...p, state: "open" })) });

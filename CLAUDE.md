@@ -19,7 +19,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - `src/server/` : サーバー（Node.js が TypeScript を直接実行。型の除去だけなので enum などは使えない）
 - `src/web/` : 画面（React、esbuild で `dist/web` にビルド）
 - `src/shared/` : サーバーと画面で共有する型
-- `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts` の `RULES`
+- `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts` の `RULES` と `src/server/ideas.ts` の `OUTLINE_RULES`
 - `test/` : テスト（node:test）。`test/fake-llm.ts` が LLM のまねをするサーバー。`test/fixture.ts` がテスト用の小さな本
 - `scripts/` : ビルドなどのスクリプト
 - `.container/crontab` : 定期実行の設定
@@ -40,7 +40,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - 言語は Node.js + TypeScript。画面の文言は英語、ドキュメント・コメント・やりとりは日本語
 - npm の依存は marked、react、react-dom と、開発用の esbuild、typescript、@types/* だけ。追加するときはユーザーに相談する
 - 実行はコンテナ外（WSL）で行う。コンテナ内は開発用で、定期実行や常駐サービスの仕組みは使わない
-- LLM の結果で原稿を直接書き換えない。人が取り込んだものだけを、`src/server/source.ts` を通して書く
+- LLM の結果で原稿を直接書き換えない。人が取り込んだものだけを、`src/server/source.ts` を通して書く。原稿のファイル名の変更は `src/server/outline.ts` の `applyPlan` だけで行う（失敗したら元に戻す）
 - `config.json` は PC ごとの設定で Git の管理外。ひな形の `config.example.json` だけを直す
 - 秘密の値（LLM の API キー、BASIC 認証のハッシュなど）はコードや CLAUDE.md に書かず、`config.json` に置く（Git の管理外。`.env` は使わない）
 - 外部への通信は squid の許可リストにあるドメインだけ通る。403 になったら、勝手に回避しようとせず、ユーザーに `.container/allowed_domains.txt` への追加を相談する。追加はユーザーの了承を得てから行い、反映にはユーザーがホストで `squid-apply` を実行する必要があることを伝える

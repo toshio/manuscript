@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { Book, BooksResponse } from "../shared/types.ts";
 import { date, num, plural, ProblemList, StatusLabel, TodoList } from "./common.tsx";
 import { href, useApi, useRoute } from "./hooks.ts";
+import { IdeasPage } from "./IdeasPage.tsx";
+import { OutlinePage } from "./OutlinePage.tsx";
 import { SectionView } from "./SectionView.tsx";
 
 export function App() {
@@ -62,6 +64,8 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
       <nav aria-label="Contents">
         <a href="#/" className="muted">← Books</a>
         <a href={href(id)} className="book-title" aria-current={path ? undefined : "page"}>{book.title}</a>
+        <a href={href(id, "notes/ideas.md")} aria-current={path?.startsWith("notes/") ? "page" : undefined}>Ideas</a>
+        <a href={href(id, "outline")} aria-current={path === "outline" ? "page" : undefined}>Outline</a>
         <ul className="toc">
           {book.entries.map((e) => (
             <li key={e.path} className={`level${e.level}`}>
@@ -76,7 +80,15 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
       </nav>
       <main>
         {(error ?? book.error) && <p className="error">{error ?? book.error}</p>}
-        {path ? <SectionView key={path} book={book} path={path} entry={entry} line={line} interval={interval} llm={llm} onChange={reload} /> : <Overview book={book} />}
+        {path === "outline" ? (
+          <OutlinePage book={book} interval={interval} llm={llm} onChange={reload} />
+        ) : path?.startsWith("notes/") ? (
+          <IdeasPage key={path} bookId={id} name={path.slice("notes/".length)} interval={interval} llm={llm} />
+        ) : path ? (
+          <SectionView key={path} book={book} path={path} entry={entry} line={line} interval={interval} llm={llm} onChange={reload} />
+        ) : (
+          <Overview book={book} />
+        )}
       </main>
     </div>
   );

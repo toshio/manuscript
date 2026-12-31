@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunEvent, RunRequest } from "../shared/types.ts";
+import type { Note, RunEvent } from "../shared/types.ts";
 
-/** URL の # 以降で画面を切り替える: #/、#/books/<id>、#/books/<id>/<ファイルのパス>?line=<行> */
+/** URL の # 以降で画面を切り替える: #/、#/books/<id>、#/books/<id>/<ファイルのパス>?line=<行>。
+ * パスが notes/<名前> なら構想、outline なら章構成の画面 */
 export interface Route {
   bookId?: string;
   path?: string;
@@ -102,13 +103,13 @@ async function send(bookId: string, action: string, body: object, signal?: Abort
   return res;
 }
 
-export async function post<T>(bookId: string, action: "apply" | "undo" | "finding" | "status", body: object): Promise<T> {
+export async function post<T>(bookId: string, action: "apply" | "undo" | "finding" | "status" | "note" | "chat-clear" | "outline-apply", body: object): Promise<T> {
   return (await (await send(bookId, action, body)).json()) as T;
 }
 
 /** LLM の処理。サーバーから届いた順に onEvent を呼ぶ */
-export async function runTask(bookId: string, body: RunRequest, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
-  const res = await send(bookId, "run", body, signal);
+export async function runTask(bookId: string, action: "run" | "chat" | "suggest", body: object, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
+  const res = await send(bookId, action, body, signal);
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
   let finished = false;
@@ -124,4 +125,118 @@ export async function runTask(bookId: string, body: RunRequest, signal: AbortSig
     }
   }
   if (!finished) throw new Error("The connection to the server was lost");
+}
+
+export async function getJson<T>(bookId: string, what: string): Promise<T> {
+  const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/${what}`).catch(() => undefined);
+  if (!res) throw new Error("Cannot connect to the server");
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `Error ${res.status}`);
+  return data;
+}
+
+export interface Llm {
+  running: { text: string; label: string } | undefined;
+  notices: string[];
+  error: string;
+  /** 終わったら返事を返す。止めた・失敗したときは undefined */
+  start: (action: "chat" | "suggest", body: object, label: string) => Promise<string | undefined>;
+  stop: () => void;
+}
+
+/** 返事が文字の LLM の処理（対話、章構成の案）。画面を離れたら止める */
+export function useLlm(bookId: string): Llm {
+  const [running, setRunning] = useState<Llm["running"]>();
+  const [notices, setNotices] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const ref = useRef<AbortController>(undefined);
+  useEffect(() => () => ref.current?.abort(), []);
+  const start: Llm["start"] = async (action, body, label) => {
+    const stop = new AbortController();
+    ref.current = stop;
+    setNotices([]);
+    setError("");
+    setRunning({ text: "", label });
+    let answer: string | undefined;
+    try {
+      await runTask(bookId, action, body, stop.signal, (e) => {
+        if (e.type === "text") setRunning((r) => r && { ...r, text: r.text + e.text });
+        else if (e.type === "notice") setNotices((n) => [...n, e.message]);
+        else if (e.type === "error") setError(e.message);
+        else if (e.type === "answer") answer = e.text;
+      });
+    } catch (e) {
+      if (!stop.signal.aborted) setError((e as Error).message);
+    }
+    setRunning(undefined);
+    return answer;
+  };
+  return { running, notices, error, start, stop: () => ref.current?.abort() };
+}
+
+/** まだ保存していないメモ。ほかの画面を見て戻ってきても残す（再読み込みの前には知らせる） */
+const drafts = new Map<string, { text: string; version: string }>();
+addEventListener("beforeunload", (e) => {
+  if (drafts.size) e.preventDefault();
+});
+
+export interface NoteEditor {
+  note: Note | undefined;
+  text: string;
+  dirty: boolean;
+  /** 編集を始めたあとに、外でファイルが変わった */
+  changedOutside: boolean;
+  error: string | undefined;
+  setText: (text: string) => void;
+  /** 保存できたら true */
+  save: () => Promise<boolean>;
+  /** 編集を捨てて、ファイルの内容に戻す */
+  discard: () => void;
+  reload: () => Promise<void>;
+}
+
+export function useNote(bookId: string, name: string, interval: number): NoteEditor {
+  const { data: note, error, reload } = useApi<Note>(`/api/books/${encodeURIComponent(bookId)}/note?name=${encodeURIComponent(name)}`, interval);
+  const key = `${bookId}/${name}`;
+  const [, redraw] = useState(0);
+  const [failure, setFailure] = useState("");
+  const draft = drafts.get(key);
+  const update = (d: { text: string; version: string } | undefined) => {
+    if (d) drafts.set(key, d);
+    else drafts.delete(key);
+    redraw((n) => n + 1);
+  };
+  const save = async (): Promise<boolean> => {
+    setFailure("");
+    const d = drafts.get(key);
+    if (!d) return true;
+    try {
+      const { version } = await post<{ version: string }>(bookId, "note", { name, ...d });
+      await reload();
+      // 保存しているあいだに書き足した分は残す
+      const now = drafts.get(key);
+      update(now && now.text !== d.text ? { text: now.text, version } : undefined);
+      return true;
+    } catch (e) {
+      setFailure((e as Error).message);
+      return false;
+    }
+  };
+  return {
+    note,
+    text: draft?.text ?? note?.text ?? "",
+    dirty: draft !== undefined,
+    changedOutside: draft !== undefined && note !== undefined && draft.version !== note.version,
+    error: error ?? (failure || undefined),
+    setText: (text) => {
+      if (!note) return;
+      update(!draft && text === note.text ? undefined : draft?.version === note.version && text === note.text ? undefined : { text, version: draft?.version ?? note.version });
+    },
+    save,
+    discard: () => {
+      setFailure("");
+      update(undefined);
+    },
+    reload,
+  };
 }

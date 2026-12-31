@@ -158,6 +158,8 @@ export type RunEvent =
   /** 整理・推敲の結果。整理は 1 つ、推敲は変わった箇所の数だけある */
   | { type: "proposals"; proposals: Proposal[] }
   | { type: "findings"; count: number }
+  /** 対話の返事、章構成の案の全体 */
+  | { type: "answer"; text: string }
   /** 指摘が決まった形にならなかったときの、そのままの文字 */
   | { type: "raw"; text: string }
   | { type: "error"; message: string };
@@ -178,4 +180,37 @@ export interface ApplyResponse {
   /** 行番号のとおりの場所に書いた（false なら、外で変わった原稿から場所を探した） */
   exact: boolean;
   historyId: number;
+}
+
+// ---- 構想と章構成 ----
+
+export interface NoteInfo {
+  name: string;
+  mtimeMs: number;
+}
+
+export interface ChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface Note {
+  name: string;
+  text: string;
+  /** まだないメモは "" */
+  version: string;
+  messages: ChatMessage[];
+}
+
+/** 章構成の案を実行すると起きること */
+export interface OutlinePlan {
+  errors: string[];
+  warnings: string[];
+  creates: { path: string; title: string }[];
+  renames: { from: string; to: string }[];
+  /** リンクを直すファイル（新しいパス） */
+  links: string[];
+  /** 確かめた内容と、実行するときの内容が同じかを見る値 */
+  token: string;
 }

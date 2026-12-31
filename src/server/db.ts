@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { FindingStatus, HistoryItem, NewFinding } from "../shared/types.ts";
+import type { ChatMessage, FindingStatus, HistoryItem, NewFinding } from "../shared/types.ts";
 
 /** ファイルごとに残す履歴の数 */
 const KEEP_HISTORY = 100;
@@ -43,6 +43,11 @@ export class Db {
         undone INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS history_path ON history (book, path);
+      CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY, book TEXT NOT NULL, note TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS messages_note ON messages (book, note);
     `);
   }
 
@@ -89,6 +94,34 @@ export class Db {
     return this.#db
       .prepare("SELECT id, tool, substr(original, 1, 80) AS excerpt, created FROM history WHERE book = ? AND path = ? AND undone = 0 ORDER BY id DESC LIMIT 20")
       .all(book, file) as unknown as HistoryItem[];
+  }
+
+  /** 原稿のファイル名の変更に、指摘と履歴を合わせる。入れ替えでも混ざらないよう 2 回に分ける */
+  renamePaths(book: string, renames: { from: string; to: string }[]): void {
+    this.#db.exec("BEGIN");
+    try {
+      for (const table of ["findings", "history"]) {
+        const set = this.#db.prepare(`UPDATE ${table} SET path = ? WHERE book = ? AND path = ?`);
+        for (const m of renames) set.run(`>${m.to}`, book, m.from);
+        for (const m of renames) set.run(m.to, book, `>${m.to}`);
+      }
+      this.#db.exec("COMMIT");
+    } catch (e) {
+      this.#db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  messages(book: string, note: string): ChatMessage[] {
+    return this.#db.prepare("SELECT id, role, content FROM messages WHERE book = ? AND note = ? ORDER BY id").all(book, note) as unknown as ChatMessage[];
+  }
+
+  addMessage(book: string, note: string, role: ChatMessage["role"], content: string): void {
+    this.#db.prepare("INSERT INTO messages (book, note, role, content, created) VALUES (?, ?, ?, ?, ?)").run(book, note, role, content, Date.now());
+  }
+
+  clearMessages(book: string, note: string): void {
+    this.#db.prepare("DELETE FROM messages WHERE book = ? AND note = ?").run(book, note);
   }
 
   historyRow(book: string, id: number): HistoryRow | undefined {

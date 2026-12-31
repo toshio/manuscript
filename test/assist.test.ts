@@ -7,7 +7,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { parseConfig } from "../src/server/config.ts";
 import { Db } from "../src/server/db.ts";
 import { createServer } from "../src/server/server.ts";
-import type { ApplyResponse, Proposal, RunEvent, Section } from "../src/shared/types.ts";
+import type { ApplyResponse, Note, OutlinePlan, Proposal, RunEvent, Section } from "../src/shared/types.ts";
 import { fakeLlm, type Reply } from "./fake-llm.ts";
 import { makeBook } from "./fixture.ts";
 
@@ -179,4 +179,57 @@ test("ほかのサイトからの書き込みと、原稿でないファイル�
   }
   assert.equal((await post("apply", { ...body, line: "1" })).status, 400);
   assert.equal(fs.readFileSync(file, "utf8"), TEXT);
+});
+
+test("構想: メモの保存と対話。対話はメモごとに残り、メモには書かない", async () => {
+  const get = async (name: string) => (await (await fetch(`${base}/api/books/b/note?name=${encodeURIComponent(name)}`)).json()) as Note;
+  assert.deepEqual(await get("ideas.md"), { name: "ideas.md", text: "", version: "", messages: [] });
+  const { version } = (await (await post("note", { name: "ideas.md", text: "- 案\n", version: "" })).json()) as { version: string };
+  assert.equal((await post("note", { name: "ideas.md", text: "x", version: "" })).status, 409);
+  assert.equal(fs.readFileSync(path.join(dir, "notes/ideas.md"), "utf8"), "- 案\n");
+  for (const name of ["../book.json", "a/b.md", ".x.md", "..md", "x.txt", "../style.md"]) assert.equal((await post("note", { name, text: "x", version: "" })).status, 400, name);
+
+  reply.fn = (b) => `${b.messages.length}: ${b.messages.at(-1)!.content}`;
+  const talk = async (message: string) => (await (await post("chat", { name: "ideas.md", message })).text()).trim().split("\n").at(-1)!;
+  assert.deepEqual(JSON.parse(await talk("一")), { type: "answer", text: "2: 一" });
+  assert.deepEqual(JSON.parse(await talk("二")), { type: "answer", text: "4: 二" });
+  // 長い対話は、古いものから外す
+  assert.match(await talk("あ".repeat(1200)), /"4|"6/);
+  const answer = await talk("い".repeat(1200));
+  assert.match(answer, /"text":"[24]: い/);
+  reply.fn = () => ({ text: "途中", finish: null });
+  assert.match(await talk("失敗"), /ended early/);
+  const note = await get("ideas.md");
+  assert.equal(note.messages.length, 8);
+  assert.equal(note.version, version);
+  await post("chat-clear", { name: "ideas.md" });
+  assert.equal((await get("ideas.md")).messages.length, 0);
+});
+
+test("章構成: 提案を受け、確かめた内容のときだけ実行し、指摘の記録も移す", async () => {
+  fs.writeFileSync(path.join(dir, "book.json"), '{"title": "本"}');
+  fs.rmSync(path.join(dir, "030000_Document"), { recursive: true, force: true });
+  let system = "";
+  reply.fn = (b) => ((system = b.messages[0]!.content), assert.match(b.messages[1]!.content, /メモ: ideas.md/), "```markdown\n# 新しい章 {New}\n\n- 要点\n\n# 題 {010000_A}\n```");
+  const events = (await (await post("suggest", { notes: ["ideas.md"], instructions: "" })).text()).trim().split("\n").map((l) => JSON.parse(l) as RunEvent);
+  const last = events.at(-1)!;
+  assert.ok(last.type === "answer");
+  assert.match(system, /# 題 \{010000_A\}/);
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => /^\d/.test(f)), ["010000_A"]);
+
+  await post("note", { name: "outline.md", text: last.text, version: "" });
+  const plan = async () => (await (await fetch(`${base}/api/books/b/outline-plan`)).json()) as OutlinePlan;
+  const first = await plan();
+  assert.deepEqual([first.errors, first.renames, first.creates], [[], [{ from: FILE, to: "020000_A/020000_A.md" }], [{ path: "010000_New/010000_New.md", title: "新しい章" }]]);
+  const findings = (await section()).findings.length;
+  assert.ok(findings > 0);
+  fs.mkdirSync(path.join(dir, "050000_X"));
+  fs.writeFileSync(path.join(dir, "050000_X/050000_X.md"), "# X\n");
+  assert.equal((await post("outline-apply", { token: first.token })).status, 409);
+  assert.ok(fs.existsSync(file));
+  fs.rmSync(path.join(dir, "050000_X"), { recursive: true });
+  assert.equal((await post("outline-apply", { token: (await plan()).token })).status, 200);
+  assert.equal(fs.readFileSync(path.join(dir, "020000_A/020000_A.md"), "utf8"), TEXT);
+  const moved = (await (await fetch(`${base}/api/books/b/section?path=020000_A/020000_A.md`)).json()) as Section;
+  assert.equal(moved.findings.length, findings);
 });

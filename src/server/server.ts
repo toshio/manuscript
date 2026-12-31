@@ -1,22 +1,26 @@
 // HTTP サーバー（node:http のみ）。
 // - 既定では 0.0.0.0 で待ち受ける。外部からの接続は Windows 側で遮る前提
 // - DNS rebinding への対策として、Host が localhost のときだけ応じる。POST は Origin も確かめる
-// - LLM の処理（/run）は提案を返すだけで、原稿に書くのは /apply と /undo だけ
+// - LLM の処理（/run、/chat、/suggest）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
 
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import {
   PROMPTS, STATUSES,
-  type ApplyRequest, type ApplyResponse, type BooksResponse, type FindingStatus, type RunEvent, type RunRequest, type Section, type Status,
+  type ApplyRequest, type ApplyResponse, type BooksResponse, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
 } from "../shared/types.ts";
 import { locateQuote, runAssist } from "./assist.ts";
 import type { BasicAuth } from "./auth.ts";
 import { BookReader } from "./book.ts";
 import type { AppConfig } from "./config.ts";
 import type { Db } from "./db.ts";
-import { LlmError } from "./llm.ts";
+import { HttpError } from "./errors.ts";
+import { runChat, runOutline } from "./ideas.ts";
+import { LlmError, type LlmConfig } from "./llm.ts";
 import { headingRanges, renderMarkdown } from "./markdown.ts";
+import { listNotes, readNote, writeNote } from "./notes.ts";
+import { applyPlan, outlineFromBook, planOutline } from "./outline.ts";
 import { IMAGE_TYPES, resolveImageFile } from "./refs.ts";
 import { normalize, replaceLines, versionOf } from "./source.ts";
 
@@ -29,14 +33,6 @@ const WEB_FILES: Record<string, string> = {
 };
 
 const MAX_BODY = 4 * 1024 * 1024;
-
-class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -118,64 +114,110 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     };
   }
 
-  async function run(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+  /** LLM の処理を 1 つ動かし、途中の様子を 1 行に 1 つの JSON で返す。画面が切れたら LLM も止める */
+  async function stream(res: http.ServerResponse, work: (cfg: LlmConfig, signal: AbortSignal, emit: (e: RunEvent) => void) => Promise<RunEvent>): Promise<void> {
     if (!config.llm) throw new HttpError(404, 'The LLM is not configured. Add "llm" to config.json');
-    const r = check<RunRequest>(body, { path: "string", version: "string", prompt: "string", instructions: "string", start: "number", end: "number" });
-    const prompt = PROMPTS.find((p) => p.id === r.prompt);
-    if (!prompt) throw new HttpError(400, "Unknown prompt");
     if (running) throw new HttpError(409, "The LLM is busy with another request. Wait for it to finish");
     running = true;
     try {
-      const book = await reader.read(false);
-      const raw = sourceOf(reader, r.path);
-      if (versionOf(raw) !== r.version) throw new HttpError(409, "The file was changed. The page now shows the new text; choose the target again");
-      const source = normalize(raw);
-      if (r.start < 1 || r.end < r.start || r.end > source.split("\n").length) throw new HttpError(400, "Bad target");
-
       const stop = new AbortController();
       res.on("close", () => stop.abort());
       res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.flushHeaders();
       const emit = (e: RunEvent) => void (stop.signal.aborted || res.write(JSON.stringify(e) + "\n"));
       try {
-        const result = await runAssist(
-          config.llm,
-          {
-            prompt,
-            instructions: r.instructions,
-            source,
-            start: r.start,
-            end: r.end,
-            bookTitle: book.title,
-            toc: book.entries.map((e) => `${"  ".repeat(e.level - 1)}${e.path === r.path ? "▶" : "-"} ${e.title}`),
-            style: reader.readStyle(),
-          },
-          stop.signal,
-          emit,
-        );
-        if ("findings" in result) {
-          const id = reader.config.id;
-          const old = db.findings(id, r.path);
-          // 同じ範囲の、まだ対応していない前の指摘は入れ替える。「対応しない」とした指摘は出し直さない
-          const stale = old.filter((f) => {
-            const line = locateQuote(source, f.quote);
-            return f.status === "open" && (line === null || (line >= r.start && line <= r.end));
-          });
-          const fresh = result.findings.filter((f) => !old.some((o) => o.status === "dismissed" && o.quote === f.quote && o.kind === f.kind));
-          db.saveFindings(id, r.path, stale.map((f) => f.id), fresh);
-          emit({ type: "findings", count: fresh.length });
-        } else if ("raw" in result) emit({ type: "raw", text: result.raw });
-        else emit({ type: "proposals", proposals: result.proposals });
+        emit(await work(config.llm, stop.signal, emit));
       } catch (e) {
         if (stop.signal.aborted) return;
-        if (!(e instanceof LlmError)) console.error("[error] run:", e);
-        else console.warn(`[llm] ${e.message}`);
-        emit({ type: "error", message: e instanceof LlmError ? e.message : "Internal server error. See the server log for details." });
+        const known = e instanceof LlmError || e instanceof HttpError;
+        if (known) console.warn(`[llm] ${e.message}`);
+        else console.error("[error] llm:", e);
+        emit({ type: "error", message: known ? e.message : "Internal server error. See the server log for details." });
       }
       res.end();
     } finally {
       running = false;
     }
+  }
+
+  async function run(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    const r = check<RunRequest>(body, { path: "string", version: "string", prompt: "string", instructions: "string", start: "number", end: "number" });
+    const prompt = PROMPTS.find((p) => p.id === r.prompt);
+    if (!prompt) throw new HttpError(400, "Unknown prompt");
+    const book = await reader.read(false);
+    const raw = sourceOf(reader, r.path);
+    if (versionOf(raw) !== r.version) throw new HttpError(409, "The file was changed. The page now shows the new text; choose the target again");
+    const source = normalize(raw);
+    if (r.start < 1 || r.end < r.start || r.end > source.split("\n").length) throw new HttpError(400, "Bad target");
+    await stream(res, async (cfg, signal, emit) => {
+      const result = await runAssist(
+        cfg,
+        {
+          prompt,
+          instructions: r.instructions,
+          source,
+          start: r.start,
+          end: r.end,
+          bookTitle: book.title,
+          toc: book.entries.map((e) => `${"  ".repeat(e.level - 1)}${e.path === r.path ? "▶" : "-"} ${e.title}`),
+          style: reader.readStyle(),
+        },
+        signal,
+        emit,
+      );
+      if ("raw" in result) return { type: "raw", text: result.raw };
+      if ("proposals" in result) return { type: "proposals", proposals: result.proposals };
+      const id = reader.config.id;
+      const old = db.findings(id, r.path);
+      // 同じ範囲の、まだ対応していない前の指摘は入れ替える。「対応しない」とした指摘は出し直さない
+      const stale = old.filter((f) => {
+        const line = locateQuote(source, f.quote);
+        return f.status === "open" && (line === null || (line >= r.start && line <= r.end));
+      });
+      const fresh = result.findings.filter((f) => !old.some((o) => o.status === "dismissed" && o.quote === f.quote && o.kind === f.kind));
+      db.saveFindings(id, r.path, stale.map((f) => f.id), fresh);
+      return { type: "findings", count: fresh.length };
+    });
+  }
+
+  function note(reader: BookReader, name: string): Note {
+    return { name, ...readNote(reader.config.dir, name), messages: db.messages(reader.config.id, name) };
+  }
+
+  async function chatAbout(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    const r = check<{ name: string; message: string }>(body, { name: "string", message: "string" });
+    if (r.message.trim() === "") throw new HttpError(400, "The message is empty");
+    const { text } = readNote(reader.config.dir, r.name);
+    const { id } = reader.config;
+    const book = await reader.read(false);
+    const toc = book.entries.map((e) => `${"  ".repeat(e.level - 1)}- ${e.title}`).join("\n");
+    await stream(res, async (cfg, signal, emit) => {
+      const answer = await runChat(cfg, { book: { ...book, toc }, note: text, history: db.messages(id, r.name), message: r.message }, signal, emit);
+      db.addMessage(id, r.name, "user", r.message);
+      db.addMessage(id, r.name, "assistant", answer);
+      return { type: "answer", text: answer };
+    });
+  }
+
+  async function suggestOutline(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    const { instructions } = check<{ instructions: string }>(body, { instructions: "string" });
+    const names = body.notes;
+    if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) throw new HttpError(400, "Bad request: notes");
+    const notes = names.map((name) => ({ name, text: readNote(reader.config.dir, name).text }));
+    const book = await reader.read(false);
+    const current = { brief: outlineFromBook(reader), details: outlineFromBook(reader, true) };
+    await stream(res, async (cfg, signal, emit) => ({
+      type: "answer",
+      text: await runOutline(cfg, { book: { ...book, toc: "" }, notes, current, instructions }, signal, emit),
+    }));
+  }
+
+  async function applyOutline(reader: BookReader, body: Record<string, unknown>): Promise<void> {
+    const { token } = check<{ token: string }>(body, { token: "string" });
+    const plan = await planOutline(reader);
+    if (plan.token !== token) throw new HttpError(409, "The outline or the files were changed after the check. Check the changes again");
+    if (plan.errors.length) throw new HttpError(409, plan.errors[0]!);
+    applyPlan(reader, plan, (renames) => db.renamePaths(reader.config.id, renames));
   }
 
   function apply(reader: BookReader, body: Record<string, unknown>): ApplyResponse {
@@ -204,7 +246,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
 
   async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
     if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, "Forbidden origin");
-    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|status)$/.exec(pathname);
+    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|status|note|chat|chat-clear|suggest|outline-apply)$/.exec(pathname);
     if (!m) throw new HttpError(404, "Not found");
     const reader = readerOf(m[1]!);
     const body = await readJson(req);
@@ -221,6 +263,20 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
         if (!db.setFindingStatus(reader.config.id, r.id, r.status as FindingStatus)) throw new HttpError(404, "Unknown finding");
         return sendJson(res, 200, {});
       }
+      case "note": {
+        const r = check<{ name: string; text: string; version: string }>(body, { name: "string", text: "string", version: "string" });
+        return sendJson(res, 200, { version: writeNote(reader.config.dir, r.name, r.text, r.version) });
+      }
+      case "chat":
+        return await chatAbout(reader, body, res);
+      case "chat-clear":
+        db.clearMessages(reader.config.id, check<{ name: string }>(body, { name: "string" }).name);
+        return sendJson(res, 200, {});
+      case "suggest":
+        return await suggestOutline(reader, body, res);
+      case "outline-apply":
+        await applyOutline(reader, body);
+        return sendJson(res, 200, {});
       default: {
         const r = check<{ path: string; status: string }>(body, { path: "string", status: "string" });
         if (r.status !== "" && !STATUSES.includes(r.status as Status)) throw new HttpError(400, "Bad request: status");
@@ -250,11 +306,26 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       const books = await Promise.all([...readers.values()].map((r) => r.summary()));
       return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec, llm: config.llm !== undefined } satisfies BooksResponse);
     }
-    const api = /^\/api\/books\/([^/]+)(\/section)?$/.exec(pathname);
+    const api = /^\/api\/books\/([^/]+)(?:\/(section|notes|note|outline|outline-plan))?$/.exec(pathname);
     if (api) {
       const reader = readerOf(api[1]!);
-      if (!api[2]) return sendJson(res, 200, await reader.read());
-      return sendJson(res, 200, section(reader, url.searchParams.get("path") ?? ""));
+      switch (api[2]) {
+        case "section":
+          return sendJson(res, 200, section(reader, url.searchParams.get("path") ?? ""));
+        case "notes":
+          return sendJson(res, 200, listNotes(reader.config.dir));
+        case "note":
+          return sendJson(res, 200, note(reader, url.searchParams.get("name") ?? ""));
+        case "outline":
+          // 今の原稿から作った案（まだ保存していない）
+          return sendJson(res, 200, { text: outlineFromBook(reader) });
+        case "outline-plan": {
+          const { errors, warnings, creates, renames, links, token } = await planOutline(reader);
+          return sendJson(res, 200, { errors, warnings, renames, links, token, creates: creates.map((c) => ({ path: c.path, title: c.title })) } satisfies OutlinePlan);
+        }
+        default:
+          return sendJson(res, 200, await reader.read());
+      }
     }
 
     const image = /^\/files\/([^/]+)\/(.+)$/s.exec(pathname);
