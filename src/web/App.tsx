@@ -3,6 +3,7 @@ import type { Book, BooksResponse } from "../shared/types.ts";
 import { date, num, plural, ProblemList, StatusLabel, TodoList } from "./common.tsx";
 import { href, useApi, useRoute } from "./hooks.ts";
 import { CheckPage } from "./CheckPage.tsx";
+import { ExportPage } from "./ExportPage.tsx";
 import { IdeasPage } from "./IdeasPage.tsx";
 import { OutlinePage } from "./OutlinePage.tsx";
 import { SectionView } from "./SectionView.tsx";
@@ -68,6 +69,7 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
         <a href={href(id, "notes/ideas.md")} aria-current={path?.startsWith("notes/") ? "page" : undefined}>Ideas</a>
         <a href={href(id, "outline")} aria-current={path === "outline" ? "page" : undefined}>Outline</a>
         <a href={href(id, "check")} aria-current={path === "check" ? "page" : undefined}>Whole-book check</a>
+        <a href={href(id, "export")} aria-current={path === "export" ? "page" : undefined}>Export</a>
         <ul className="toc">
           {book.entries.map((e) => (
             <li key={e.path} className={`level${e.level}`}>
@@ -86,6 +88,8 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
           <OutlinePage book={book} interval={interval} llm={llm} onChange={reload} />
         ) : path === "check" ? (
           <CheckPage bookId={id} interval={interval} llm={llm} />
+        ) : path === "export" ? (
+          <ExportPage book={book} interval={interval} />
         ) : path?.startsWith("notes/") ? (
           <IdeasPage key={path} bookId={id} name={path.slice("notes/".length)} interval={interval} llm={llm} />
         ) : path ? (

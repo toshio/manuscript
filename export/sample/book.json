@@ -1,0 +1,1 @@
+{ "title": "出力の確認用の本", "author": "著者名", "rights": "© 著者名", "cover": "cover.png", "export": { "paper": "a5", "numbering": true, "tocDepth": 3 } }

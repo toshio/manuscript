@@ -4,13 +4,14 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 本文は VS Code などで書き、このアプリで構成や文章を確かめます。
 
 - 仕様: [docs/requirements.md](docs/requirements.md)
-- いま使えるのは、目次、プレビュー、LLM を使わない検査、構想と章構成、整理・レビュー・推敲、本全体の確認（LLM）です。EPUB・PDF の出力はこれから作ります
+- いま使えるのは、目次、プレビュー、LLM を使わない検査、構想と章構成、整理・レビュー・推敲、本全体の確認（LLM）、EPUB・PDF の出力です
 
 ## 必要なもの
 
 - WSL（Ubuntu）
 - Node.js 26 以上
 - Git（未コミットの変更の表示に使う。なくても動く）
+- Docker（EPUB・PDF の出力に使う。なくても、ほかの機能は動く）
 
 ## セットアップと起動
 
@@ -32,7 +33,7 @@ npm start
 | `books[].id` | 画面の URL に使う ID（英数字と `-` `_`） | （必須） |
 | `books[].dir` | 本のディレクトリ。相対パスは `config.json` から見たパス。`~/` も使える | （必須） |
 | `syncIntervalSec` | 画面がファイルの変更を確かめる間隔（秒、0 で止める） | `10` |
-| `dataDir` | レビューの指摘、取り込みの履歴、対話、要約など（SQLite）を置くディレクトリ。消しても原稿には影響しない | `./data` |
+| `dataDir` | レビューの指摘、取り込みの履歴、対話、要約など（SQLite）と、出力した EPUB・PDF を置くディレクトリ。消しても原稿には影響しない | `./data` |
 | `llm.baseUrl` | OpenAI 形式の API の URL | （`llm` を書くなら必須） |
 | `llm.model` | モデル名。空ならサーバーの既定 | `""` |
 | `llm.apiKey` | 要らなければ空 | `""` |
@@ -134,6 +135,44 @@ my-book/
 
 節の数に応じて LLM を何度も呼ぶため、時間がかかります。途中で止めても、できた要約は残ります。前後の節の要約は、Compose と Review のときにも参考として渡します。
 
+## EPUB・PDF の出力
+
+**Export** で Make EPUB・Make PDF を押すと、原稿の写しを専用の Docker コンテナー（pandoc、LuaLaTeX）で変換し、できたファイルをダウンロードできます。コンテナーは変換のあいだだけ動き、ネットワークにはつながりません。元の原稿は変えません。
+
+準備（1 回だけ）:
+
+```sh
+docker run --rm hello-world   # このユーザーで Docker を使えることを確かめる
+npm run export-image          # 変換用のイメージを作る（数 GB。時間がかかる）
+npm run export-sample         # 確認用の本を変換する。data/export-sample/ に book.epub と book.pdf ができる
+```
+
+設定は `book.json` に書きます（どれも省略できます）:
+
+```json
+{
+  "title": "本の題名",
+  "author": "著者名",
+  "rights": "© 著者名",
+  "cover": "cover.png",
+  "export": { "paper": "a5", "numbering": true, "tocDepth": 2 }
+}
+```
+
+| 項目 | 内容 | 既定 |
+| :--- | :--- | :--- |
+| `rights` | 権利の表示。EPUB の情報に入る | なし |
+| `cover` | 表紙の画像（jpg か png）。本のディレクトリからのパス | なし |
+| `identifier` | EPUB の識別子（ISBN など） | 本の ID から作る |
+| `export.paper` | PDF の用紙。`a5` か `a4` | `a5` |
+| `export.numbering` | 章・節・項に番号を付ける | `true` |
+| `export.tocDepth` | 目次に入れる階層（1〜3） | `2` |
+
+- 番号は「第1章」「1.1」「1.1.1」の形で、ファイルの並び順から付けます。ファイル名の番号に欠番があっても詰めます。`00` の章と `90` 以降には付けず、`Appendix` で始まる名前の章は「付録A」とします
+- ほかの節へのリンクは、本の中のリンクになります。画像は本の中にあるものだけを入れ、足りない画像や残っている ★ は Export のページに出します
+- PDF は画面で読む・配布するためのものです（横書き、1 段組）。印刷所に入稿する形（トンボ、塗り足しなど）には対応していません
+- 失敗したときの作業用のファイルは `data/export/<本の ID>/work/` に残ります
+
 ## サービスとして動かす（systemd）
 
 ```sh
@@ -148,4 +187,5 @@ sudo systemctl enable --now manuscript
 ## 開発
 
 `npm run typecheck`、`npm test`、`npm run dev:web`（画面の変更のたびにビルド）を使います。
+[export/](export/) を変えたら `npm run export-sample` で見た目を確かめます。`export/Dockerfile` を変えたときは、`src/server/export.ts` の `IMAGE` の番号を上げて `npm run export-image` をやり直します。
 開発環境（コンテナ）については `/workspace/README.md` を参照してください。

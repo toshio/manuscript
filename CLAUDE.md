@@ -20,6 +20,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - `src/web/` : 画面（React、esbuild で `dist/web` にビルド）
 - `src/shared/` : サーバーと画面で共有する型
 - `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts`・`ideas.ts`・`check.ts` の `RULES`・`*_RULES`
+- `export/` : EPUB・PDF の変換（Docker のイメージ、pandoc のフィルター `book.lua`、LaTeX と EPUB の設定、確認用の本 `sample/`）。`Dockerfile` を変えたら `src/server/export.ts` の `IMAGE` の番号を上げる
 - `test/` : テスト（node:test）。`test/fake-llm.ts` が LLM のまねをするサーバー。`test/fixture.ts` がテスト用の小さな本
 - `scripts/` : ビルドなどのスクリプト
 - `.container/web.json` : http://localhost:8000/ の一覧に、ホストで動くこのアプリへのリンクを載せる設定（ポートを変えたら直す）
@@ -32,6 +33,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - テスト: `npm test`
 - 画面のビルド: `npm run build`（開発中は `npm run dev:web`）
 - 起動: `npm start`（`MANUSCRIPT_CONFIG` で設定ファイルの場所を変えられる）
+- EPUB・PDF（ホストで実行。コンテナ内に Docker はない）: `npm run export-image`（イメージを作る）、`npm run export-sample`（確認用の本を変換する）
 
 ## ルール
 

@@ -11,6 +11,8 @@
     "start": "node src/server/main.ts",
     "dev:web": "node scripts/build-web.ts --watch",
     "build": "node scripts/build-web.ts",
+    "export-image": "node scripts/export-image.ts",
+    "export-sample": "node scripts/export-sample.ts",
     "hash-password": "node scripts/hash-password.ts",
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test \"test/**/*.test.ts\""

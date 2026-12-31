@@ -2,13 +2,14 @@
 // - 既定では 0.0.0.0 で待ち受ける。外部からの接続は Windows 側で遮る前提
 // - DNS rebinding への対策として、Host が localhost のときだけ応じる。POST は Origin も確かめる
 // - LLM の処理（/run、/chat、/suggest、/check）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
+// - /export は原稿の写しから EPUB・PDF を作り、dataDir に置く。原稿には書かない
 
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import {
   PROMPTS, STATUSES,
-  type ApplyRequest, type ApplyResponse, type Book, type BookCheck, type BooksResponse, type NewIssue, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
+  type ApplyRequest, type ApplyResponse, type Book, type BookCheck, type BooksResponse, type ExportFormat, type NewIssue, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
 } from "../shared/types.ts";
 import { locateQuote, runAssist } from "./assist.ts";
 import type { BasicAuth } from "./auth.ts";
@@ -17,6 +18,7 @@ import { MIN_CHARS, runCheck } from "./check.ts";
 import type { AppConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { HttpError } from "./errors.ts";
+import { EXPORT_TYPES, Exporter, readSettings } from "./export.ts";
 import { runChat, runOutline } from "./ideas.ts";
 import { LlmError, type LlmConfig } from "./llm.ts";
 import { headingRanges, renderMarkdown } from "./markdown.ts";
@@ -67,7 +69,7 @@ function check<T>(data: Record<string, unknown>, types: { [K in keyof T]: "strin
   return data as T;
 }
 
-async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string, csp: string): Promise<void> {
+async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string, csp: string, extra: Record<string, string> = {}): Promise<void> {
   const st = await fs.promises.stat(file);
   const headers = {
     "Content-Type": type,
@@ -75,6 +77,7 @@ async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, fil
     ETag: `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": csp,
+    ...extra,
   };
   if (req.headers["if-none-match"] === headers.ETag) {
     res.writeHead(304, headers).end();
@@ -84,8 +87,8 @@ async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, fil
   res.writeHead(200, { ...headers, "Content-Length": body.length }).end(req.method === "HEAD" ? undefined : body);
 }
 
-export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth; webDir?: string }): http.Server {
-  const { config, db, auth, webDir = WEB_DIR } = deps;
+export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth; webDir?: string; exporter?: Exporter }): http.Server {
+  const { config, db, auth, webDir = WEB_DIR, exporter = new Exporter(path.join(config.dataDir, "export")) } = deps;
   const readers = new Map(config.books.map((b) => [b.id, new BookReader(b)]));
 
   const readerOf = (id: string): BookReader => {
@@ -98,8 +101,8 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     if (raw === undefined) throw new HttpError(404, "File not found");
     return raw;
   };
-  /** LLM の処理は同時に 1 つだけ */
-  let running = false;
+  /** LLM の処理と EPUB・PDF の出力は、それぞれ同時に 1 つだけ */
+  const running = new Set<"llm" | "export">();
 
   function section(reader: BookReader, rel: string): Section {
     const { id, dir } = reader.config;
@@ -116,11 +119,9 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     };
   }
 
-  /** LLM の処理を 1 つ動かし、途中の様子を 1 行に 1 つの JSON で返す。画面が切れたら LLM も止める */
-  async function stream(res: http.ServerResponse, work: (cfg: LlmConfig, signal: AbortSignal, emit: (e: RunEvent) => void) => Promise<RunEvent>): Promise<void> {
-    if (!config.llm) throw new HttpError(404, 'The LLM is not configured. Add "llm" to config.json');
-    if (running) throw new HttpError(409, "The LLM is busy with another request. Wait for it to finish");
-    running = true;
+  /** 時間のかかる処理を 1 つ動かし、途中の様子を 1 行に 1 つの JSON で返す。画面が切れたら処理も止める */
+  async function streamTask(res: http.ServerResponse, kind: "llm" | "export", work: (signal: AbortSignal, emit: (e: RunEvent) => void) => Promise<RunEvent>): Promise<void> {
+    running.add(kind);
     try {
       const stop = new AbortController();
       res.on("close", () => stop.abort());
@@ -128,18 +129,43 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       res.flushHeaders();
       const emit = (e: RunEvent) => void (stop.signal.aborted || res.write(JSON.stringify(e) + "\n"));
       try {
-        emit(await work(config.llm, stop.signal, emit));
+        emit(await work(stop.signal, emit));
       } catch (e) {
         if (stop.signal.aborted) return;
         const known = e instanceof LlmError || e instanceof HttpError;
-        if (known) console.warn(`[llm] ${e.message}`);
-        else console.error("[error] llm:", e);
+        if (known) console.warn(`[${kind}] ${e.message}`);
+        else console.error(`[error] ${kind}:`, e);
         emit({ type: "error", message: known ? e.message : "Internal server error. See the server log for details." });
       }
       res.end();
     } finally {
-      running = false;
+      running.delete(kind);
     }
+  }
+
+  async function stream(res: http.ServerResponse, work: (cfg: LlmConfig, signal: AbortSignal, emit: (e: RunEvent) => void) => Promise<RunEvent>): Promise<void> {
+    const cfg = config.llm;
+    if (!cfg) throw new HttpError(404, 'The LLM is not configured. Add "llm" to config.json');
+    if (running.has("llm")) throw new HttpError(409, "The LLM is busy with another request. Wait for it to finish");
+    await streamTask(res, "llm", (signal, emit) => work(cfg, signal, emit));
+  }
+
+  async function exportBook(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    const { format } = check<{ format: string }>(body, { format: "string" });
+    if (!Object.hasOwn(EXPORT_TYPES, format)) throw new HttpError(400, "Bad request: format");
+    if (running.has("export")) throw new HttpError(409, "Another export is running. Wait for it to finish");
+    await streamTask(res, "export", async (signal) => {
+      await exporter.run(reader.config.dir, reader.config.id, format as ExportFormat, signal);
+      return { type: "exported" };
+    });
+  }
+
+  async function download(req: http.IncomingMessage, res: http.ServerResponse, reader: BookReader, format: ExportFormat): Promise<void> {
+    const { dir, id } = reader.config;
+    const file = exporter.file(id, format);
+    if (!fs.existsSync(file)) throw new HttpError(404, "Not exported yet");
+    const name = encodeURIComponent(readSettings(dir, id, []).title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").toWellFormed()).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    await sendFile(req, res, file, EXPORT_TYPES[format], "default-src 'none'; sandbox", { "Content-Disposition": `attachment; filename="book.${format}"; filename*=UTF-8''${name}.${format}` });
   }
 
   async function run(reader: BookReader, body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
@@ -309,7 +335,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
 
   async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
     if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, "Forbidden origin");
-    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|issue|status|note|check|chat|chat-clear|suggest|outline-apply)$/.exec(pathname);
+    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|issue|status|note|check|chat|chat-clear|suggest|outline-apply|export)$/.exec(pathname);
     if (!m) throw new HttpError(404, "Not found");
     const reader = readerOf(m[1]!);
     const body = await readJson(req);
@@ -341,6 +367,8 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
         return sendJson(res, 200, {});
       case "suggest":
         return await suggestOutline(reader, body, res);
+      case "export":
+        return await exportBook(reader, body, res);
       case "outline-apply":
         await applyOutline(reader, body);
         return sendJson(res, 200, {});
@@ -373,7 +401,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       const books = await Promise.all([...readers.values()].map((r) => r.summary()));
       return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec, llm: config.llm !== undefined } satisfies BooksResponse);
     }
-    const api = /^\/api\/books\/([^/]+)(?:\/(section|check|notes|note|outline|outline-plan))?$/.exec(pathname);
+    const api = /^\/api\/books\/([^/]+)(?:\/(section|check|notes|note|outline|outline-plan|export))?$/.exec(pathname);
     if (api) {
       const reader = readerOf(api[1]!);
       switch (api[2]) {
@@ -385,6 +413,8 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
           return sendJson(res, 200, listNotes(reader.config.dir));
         case "note":
           return sendJson(res, 200, note(reader, url.searchParams.get("name") ?? ""));
+        case "export":
+          return sendJson(res, 200, exporter.info(reader.config.dir, reader.config.id));
         case "outline":
           // 今の原稿から作った案（まだ保存していない）
           return sendJson(res, 200, { text: outlineFromBook(reader) });
@@ -396,6 +426,9 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
           return sendJson(res, 200, await reader.read());
       }
     }
+
+    const made = /^\/api\/books\/([^/]+)\/download\/(epub|pdf)$/.exec(pathname);
+    if (made) return await download(req, res, readerOf(made[1]!), made[2] as ExportFormat);
 
     const image = /^\/files\/([^/]+)\/(.+)$/s.exec(pathname);
     if (image) {

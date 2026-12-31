@@ -1,0 +1,7 @@
+% 表紙の画像があるときだけ使う。1 ページ目に、紙面いっぱいに置く
+\AddToHook{begindocument/end}{%
+  \thispagestyle{empty}%
+  \AddToHookNext{shipout/background}{%
+    \put(0pt,-\paperheight){\parbox[b][\paperheight][c]{\paperwidth}{\centering
+      \includegraphics[width=\paperwidth,height=\paperheight,keepaspectratio]{cover}}}}%
+  \null\clearpage}

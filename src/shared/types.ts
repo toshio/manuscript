@@ -162,6 +162,8 @@ export type RunEvent =
   | { type: "progress"; message: string }
   /** 本全体の確認が終わった */
   | { type: "checked"; count: number }
+  /** EPUB・PDF ができた */
+  | { type: "exported" }
   /** 対話の返事、章構成の案の全体 */
   | { type: "answer"; text: string }
   /** 指摘が決まった形にならなかったときの、そのままの文字 */
@@ -272,4 +274,15 @@ export interface BookCheck {
   issues: Issue[];
   /** 長音や大文字・小文字だけが違う言葉（LLM を使わない） */
   variants: WordForm[][];
+}
+
+// ---- EPUB・PDF の出力 ----
+
+export type ExportFormat = "epub" | "pdf";
+
+export interface ExportInfo {
+  /** 作ってあるファイル */
+  files: { format: ExportFormat; size: number; mtimeMs: number }[];
+  /** 作る前に見てほしいこと */
+  warnings: { message: string; path?: string }[];
 }

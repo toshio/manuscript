@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120" viewBox="0 0 300 120">
+  <rect x="10" y="30" width="100" height="60" fill="#dbe9f6" stroke="#336"/>
+  <rect x="190" y="30" width="100" height="60" fill="#f6e6db" stroke="#633"/>
+  <text x="60" y="66" font-size="16" text-anchor="middle">原稿</text>
+  <text x="240" y="66" font-size="16" text-anchor="middle">PDF 出力</text>
+  <path d="M110 60h70m-10-8l12 8-12 8" fill="none" stroke="#333" stroke-width="2"/>
+</svg>

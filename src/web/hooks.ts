@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Note, RunEvent } from "../shared/types.ts";
 
 /** URL の # 以降で画面を切り替える: #/、#/books/<id>、#/books/<id>/<ファイルのパス>?line=<行>。
- * パスが notes/<名前> なら構想、outline なら章構成、check なら本全体の確認の画面 */
+ * パスが notes/<名前> なら構想、outline なら章構成、check なら本全体の確認、export なら出力の画面 */
 export interface Route {
   bookId?: string;
   path?: string;
@@ -107,8 +107,8 @@ export async function post<T>(bookId: string, action: "apply" | "undo" | "findin
   return (await (await send(bookId, action, body)).json()) as T;
 }
 
-/** LLM の処理。サーバーから届いた順に onEvent を呼ぶ */
-export async function runTask(bookId: string, action: "run" | "chat" | "suggest" | "check", body: object, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
+/** LLM の処理と EPUB・PDF の出力。サーバーから届いた順に onEvent を呼ぶ */
+export async function runTask(bookId: string, action: "run" | "chat" | "suggest" | "check" | "export", body: object, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
   const res = await send(bookId, action, body, signal);
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
@@ -139,12 +139,12 @@ export interface Llm {
   running: { text: string; label: string } | undefined;
   notices: string[];
   error: string;
-  /** 終わったら返事を返す（check は見つかった数）。止めた・失敗したときは undefined */
-  start: (action: "chat" | "suggest" | "check", body: object, label: string) => Promise<string | undefined>;
+  /** 終わったら返事を返す（check は見つかった数、export は空）。止めた・失敗したときは undefined */
+  start: (action: "chat" | "suggest" | "check" | "export", body: object, label: string) => Promise<string | undefined>;
   stop: () => void;
 }
 
-/** 対話、章構成の案、本全体の確認の処理。画面を離れたら止める */
+/** 対話、章構成の案、本全体の確認、出力の処理。画面を離れたら止める */
 export function useLlm(bookId: string): Llm {
   const [running, setRunning] = useState<Llm["running"]>();
   const [notices, setNotices] = useState<string[]>([]);
@@ -166,6 +166,7 @@ export function useLlm(bookId: string): Llm {
         else if (e.type === "progress") setRunning((r) => r && { ...r, label: e.message });
         else if (e.type === "answer") answer = e.text;
         else if (e.type === "checked") answer = String(e.count);
+        else if (e.type === "exported") answer = "";
       });
     } catch (e) {
       if (!stop.signal.aborted) setError((e as Error).message);

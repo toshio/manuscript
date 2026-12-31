@@ -1,0 +1,15 @@
+/* EPUB の見た目。文字の大きさ、フォント、色は読む側の設定に任せる */
+body { line-height: 1.8; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.4; page-break-after: avoid; break-after: avoid; }
+h1 { font-size: 1.5em; margin: 1em 0 2em; }
+h2 { font-size: 1.25em; margin: 2em 0 1em; }
+h3 { font-size: 1.1em; margin: 1.5em 0 .8em; }
+h4, h5, h6 { font-size: 1em; margin: 1.2em 0 .5em; }
+p { margin: 0 0 1em; }
+img { max-width: 100%; height: auto; }
+blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid #999; }
+code { font-family: monospace; font-size: .9em; }
+pre { padding: .8em; border: 1px solid #aaa; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #999; padding: .3em .6em; vertical-align: top; }
+nav ol { list-style: none; padding-left: 1em; }

@@ -1,0 +1,14 @@
+% PDF 用の LaTeX の設定（pandoc の標準のひな形に足すもの）。文書クラスは jlreq、フォントは原ノ味（標準）。
+\usepackage{luatexja-ruby}
+% 長いコードの行を折り返す
+\usepackage{fvextra}
+\DefineVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\},breaklines,breakanywhere,breaknonspaceingroup,fontsize=\small}
+% 長い英単語や URL で行がはみ出しにくくする
+\setlength{\emergencystretch}{3em}
+\makeatletter
+% 箇条書きの番号や印と、文のあいだをあける（jlreq の標準では、あきがない。リストの始まりで 0 に戻るので、\item のたびに決める）
+\AddToHook{cmd/item/before}{\ifnum\numexpr\@itemdepth+\@enumdepth\relax>\z@\setlength{\labelsep}{0.5em}\fi}
+% 見出しへのリンクの行き先と、その目印（book.lua が使う）
+\newcommand{\booktarget}[1]{\gdef\@currentHref{book.#1}}
+\DeclareRobustCommand{\bookanchor}[1]{\hypertarget{book.#1}{}}
+\makeatother
