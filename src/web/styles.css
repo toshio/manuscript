@@ -129,6 +129,16 @@ fieldset label { display: block; }
 .plan h3 { font-size: 1rem; margin: .8rem 0 .2rem; }
 .plan ul { margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
 
+.stage-changes { margin-bottom: 1rem; }
+.stage-changes ul, .plan .excerpt { overflow-wrap: anywhere; }
+.group { margin-top: .6rem; }
+.group .idea { border-top: 1px solid var(--line); padding: .5rem 0; }
+.group .idea:first-of-type { border-top: 0; }
+.group .idea label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem; }
+.group .idea p { margin: .25rem 0; font-size: .9rem; }
+.group .idea select { max-width: 100%; }
+.field-draft { border-top: 1px solid var(--line); }
+
 main > h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
 .form { margin: 0; }
 

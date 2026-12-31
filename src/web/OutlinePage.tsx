@@ -1,22 +1,31 @@
-// 章構成: 案（notes/outline.md）を直し、変更の一覧を確かめてから、ファイルの作成と番号の付け替えをする。
+// 工程 4 章構成: 案（notes/04_outline.md）を直し、変更の一覧を確かめてから、ファイルの作成と番号の付け替えをする。
 
 import { useState } from "react";
-import type { Book, NoteInfo, OutlinePlan } from "../shared/types.ts";
+import { diff } from "../shared/diff.ts";
+import { CONCEPT, isMaterial, OUTLINE, TOPICS } from "../shared/notes.ts";
+import type { Book, NoteInfo, OutlinePlan, Stages } from "../shared/types.ts";
 import { LlmStatus, NoteBar, plural } from "./common.tsx";
 import { getJson, post, useApi, useLlm, useNote } from "./hooks.ts";
+import { StageChanges } from "./stage.tsx";
 
-export function OutlinePage({ book, interval, llm, onChange }: { book: Book; interval: number; llm: boolean; onChange: () => Promise<void> }) {
+const lines = (s: string) => s.trimEnd().split("\n");
+
+export function OutlinePage({ book, interval, llm, stages, onChange, onStages }: { book: Book; interval: number; llm: boolean; stages: Stages | undefined; onChange: () => Promise<void>; onStages: () => Promise<void> }) {
   const { data: notes } = useApi<NoteInfo[]>(`/api/books/${encodeURIComponent(book.id)}/notes`, interval);
-  const editor = useNote(book.id, "outline.md", interval);
+  const editor = useNote(book.id, OUTLINE, interval, onStages);
   const task = useLlm(book.id);
-  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  /** 使うかどうかを、人が選び直したもの */
+  const [chosen, setChosen] = useState<Readonly<Record<string, boolean>>>({});
   const [instructions, setInstructions] = useState("");
   const [plan, setPlan] = useState<(OutlinePlan & { noteVersion: string }) | undefined>();
   const [failure, setFailure] = useState("");
   const [done, setDone] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const sources = notes?.filter((n) => n.name !== "outline.md") ?? [];
+  const sources = notes?.filter((n) => n.name === TOPICS || isMaterial(n.name)) ?? [];
+  // 整理したものがあれば、それだけを使う
+  const sorted = (stages?.topics.names.length ?? 0) > 0;
+  const uses = (name: string) => chosen[name] ?? (sorted ? name === TOPICS : name !== TOPICS);
   // 案を直したら、前に確かめた一覧は使わない
   const current = plan && !editor.dirty && plan.noteVersion === editor.note?.version ? plan : undefined;
   const changes = current ? current.creates.length + current.renames.length : 0;
@@ -38,7 +47,9 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
   };
   const load = () => attempt(async () => replaceText((await getJson<{ text: string }>(book.id, "outline")).text));
   const suggest = async () => {
-    const names = sources.map((n) => n.name).filter((n) => !skipped.has(n));
+    const names = sources.map((n) => n.name).filter(uses);
+    // 今の案を土台にするので、先に保存する
+    if (!(await editor.save())) return;
     const text = await task.start("suggest", { notes: names, instructions }, "Making an outline");
     if (text !== undefined) setSuggestion(text);
   };
@@ -46,7 +57,7 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
   const check = () =>
     attempt(async () => {
       if (!(await editor.save())) return;
-      const [p, note] = [await getJson<OutlinePlan>(book.id, "outline-plan"), await getJson<{ version: string }>(book.id, "note?name=outline.md")];
+      const [p, note] = [await getJson<OutlinePlan>(book.id, "outline-plan"), await getJson<{ version: string }>(book.id, `note?name=${OUTLINE}`)];
       setPlan({ ...p, noteVersion: note.version });
     });
   const apply = () =>
@@ -62,10 +73,14 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
 
   return (
     <>
-      <h1>Outline</h1>
+      <h1>4. Outline</h1>
+      <p className="muted">Turn the topics and the concept into chapters and sections.</p>
+      <StageChanges bookId={book.id} stage="outline" info={stages?.outline} onDone={onStages}>
+        <button type="button" className="primary" disabled={!llm || !!task.running} onClick={() => void suggest()}>Suggest changes to the outline</button>
+      </StageChanges>
       <div className="split">
         <section>
-          <NoteBar editor={editor} file="notes/outline.md" />
+          <NoteBar editor={editor} file={`notes/${OUTLINE}`} />
           <textarea className="writing" aria-label="Outline" rows={26} disabled={!editor.note || busy} placeholder={"# Chapter title {Name}\n\n- What to write\n\n## Section title {Name}\n\n- What to write"} value={editor.text} onChange={(e) => editor.setText(e.target.value)} />
           <p className="muted hint">
             # is a chapter, ## a section, ### a sub-section. The name in {"{ }"} is used for the file name. A name with a number, like {"{030100_Paper}"}, is a file that exists: move its heading to change the order.
@@ -113,12 +128,8 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
               <label key={n.name}>
                 <input
                   type="checkbox"
-                  checked={!skipped.has(n.name)}
-                  onChange={() => {
-                    const next = new Set(skipped);
-                    if (!next.delete(n.name)) next.add(n.name);
-                    setSkipped(next);
-                  }}
+                  checked={uses(n.name)}
+                  onChange={(e) => setChosen({ ...chosen, [n.name]: e.target.checked })}
                 />{" "}
                 {n.name}
               </label>
@@ -131,7 +142,10 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
           <div className="actions">
             <button type="button" className="primary" disabled={!llm || !!task.running || (sources.length === 0 && book.entries.length === 0)} onClick={() => void suggest()}>Suggest an outline</button>
           </div>
-          <p className="muted hint">{book.entries.length > 0 ? "The current chapters are sent with the notes." : "The outline is made from the notes."}</p>
+          <p className="muted hint">
+            {stages?.concept.started ? `The concept (${CONCEPT}) is always sent.` : "Decide the concept in step 3 first to get a better outline."}{" "}
+            {(editor.text.trim() || book.entries.length > 0) && "The current outline is sent too, and the changes are made to it."}
+          </p>
           <LlmStatus task={task} />
           {suggestion && (
             <div className="running">
@@ -139,7 +153,16 @@ export function OutlinePage({ book, interval, llm, onChange }: { book: Book; int
                 <button type="button" className="primary" onClick={() => replaceText(suggestion)}>Put into the editor</button>
                 <button type="button" onClick={() => setSuggestion("")}>Discard</button>
               </div>
-              <pre className="full">{suggestion}</pre>
+              {editor.text.trim() ? (
+                <pre className="full">
+                  {diff(lines(editor.text), lines(suggestion)).map((op, i) => {
+                    const text = op.items.join("\n") + "\n";
+                    return op.type === "del" ? <del key={i}>{text}</del> : op.type === "add" ? <ins key={i}>{text}</ins> : <span key={i}>{text}</span>;
+                  })}
+                </pre>
+              ) : (
+                <pre className="full">{suggestion}</pre>
+              )}
             </div>
           )}
         </section>

@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import type { Book, BooksResponse } from "../shared/types.ts";
+import { IDEAS } from "../shared/notes.ts";
+import type { Book, BooksResponse, Stages } from "../shared/types.ts";
 import { date, num, plural, ProblemList, StatusLabel, TodoList } from "./common.tsx";
 import { href, useApi, useRoute } from "./hooks.ts";
 import { CheckPage } from "./CheckPage.tsx";
+import { ConceptPage } from "./ConceptPage.tsx";
 import { ExportPage } from "./ExportPage.tsx";
 import { IdeasPage } from "./IdeasPage.tsx";
 import { OutlinePage } from "./OutlinePage.tsx";
 import { SectionView } from "./SectionView.tsx";
+import { TopicsPage } from "./TopicsPage.tsx";
 
 export function App() {
   const route = useRoute();
@@ -55,6 +58,7 @@ function BooksPage({ interval }: { interval: number }) {
 
 function BookPage({ id, path, line, interval, llm }: { id: string; path: string | undefined; line: number | undefined; interval: number; llm: boolean }) {
   const { data: book, error, reload } = useApi<Book>(`/api/books/${encodeURIComponent(id)}`, interval);
+  const { data: stages, reload: reloadStages } = useApi<Stages>(`/api/books/${encodeURIComponent(id)}/stages`, interval);
   const entry = book?.entries.find((e) => e.path === path);
   const title = book ? (entry ? `${entry.title} – ${book.title}` : book.title) : "Manuscript";
   useEffect(() => {
@@ -66,8 +70,16 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
       <nav aria-label="Contents">
         <a href="#/" className="muted">← Books</a>
         <a href={href(id)} className="book-title" aria-current={path ? undefined : "page"}>{book.title}</a>
-        <a href={href(id, "notes/ideas.md")} aria-current={path?.startsWith("notes/") ? "page" : undefined}>Ideas</a>
-        <a href={href(id, "outline")} aria-current={path === "outline" ? "page" : undefined}>Outline</a>
+        <a href={href(id, `notes/${IDEAS}`)} aria-current={path?.startsWith("notes/") ? "page" : undefined}>1. Ideas</a>
+        <a href={href(id, "topics")} aria-current={path === "topics" ? "page" : undefined}>
+          2. Topics {stages && stages.topics.fresh.length + stages.topics.gone.length > 0 && <span className="badge" title="Ideas to sort or check">{stages.topics.fresh.length + stages.topics.gone.length}</span>}
+        </a>
+        <a href={href(id, "concept")} aria-current={path === "concept" ? "page" : undefined}>
+          3. Concept {stages && stages.concept.changes.length > 0 && <span className="badge warning">check</span>}
+        </a>
+        <a href={href(id, "outline")} aria-current={path === "outline" ? "page" : undefined}>
+          4. Outline {stages && stages.outline.changes.length > 0 && <span className="badge warning">check</span>}
+        </a>
         <a href={href(id, "check")} aria-current={path === "check" ? "page" : undefined}>Whole-book check</a>
         <a href={href(id, "export")} aria-current={path === "export" ? "page" : undefined}>Export</a>
         <ul className="toc">
@@ -85,13 +97,17 @@ function BookPage({ id, path, line, interval, llm }: { id: string; path: string 
       <main>
         {(error ?? book.error) && <p className="error">{error ?? book.error}</p>}
         {path === "outline" ? (
-          <OutlinePage book={book} interval={interval} llm={llm} onChange={reload} />
+          <OutlinePage book={book} interval={interval} llm={llm} stages={stages} onChange={reload} onStages={reloadStages} />
+        ) : path === "topics" ? (
+          <TopicsPage bookId={id} interval={interval} llm={llm} stages={stages} onChange={reloadStages} />
+        ) : path === "concept" ? (
+          <ConceptPage bookId={id} interval={interval} llm={llm} stages={stages} onChange={reloadStages} />
         ) : path === "check" ? (
           <CheckPage bookId={id} interval={interval} llm={llm} />
         ) : path === "export" ? (
           <ExportPage book={book} interval={interval} />
         ) : path?.startsWith("notes/") ? (
-          <IdeasPage key={path} bookId={id} name={path.slice("notes/".length)} interval={interval} llm={llm} />
+          <IdeasPage key={path} bookId={id} name={path.slice("notes/".length)} interval={interval} llm={llm} stages={stages} onChange={reloadStages} />
         ) : path ? (
           <SectionView key={path} book={book} path={path} entry={entry} line={line} interval={interval} llm={llm} onChange={reload} />
         ) : (

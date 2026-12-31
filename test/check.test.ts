@@ -156,7 +156,7 @@ test("前後の節の要約を整理に渡す。番号を付け替えても、�
   assert.match(system, /次の節「C」: 要約C/);
 
   const outline = "# C {030000_C}\n# A {010000_A}\n# B {020000_B}\n# D {040000_D}\n";
-  await post("note", { name: "outline.md", text: outline, version: "" });
+  await post("note", { name: "04_outline.md", text: outline, version: "" });
   const plan = (await (await fetch(`${base}/outline-plan`)).json()) as OutlinePlan;
   assert.equal((await post("outline-apply", { token: plan.token })).status, 200);
   const s = await state();

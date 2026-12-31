@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Note, RunEvent } from "../shared/types.ts";
 
 /** URL の # 以降で画面を切り替える: #/、#/books/<id>、#/books/<id>/<ファイルのパス>?line=<行>。
- * パスが notes/<名前> なら構想、outline なら章構成、check なら本全体の確認、export なら出力の画面 */
+ * パスが notes/<名前> なら構想、topics なら整理、concept なら本の核、outline なら章構成、check なら本全体の確認、export なら出力の画面 */
 export interface Route {
   bookId?: string;
   path?: string;
@@ -103,12 +103,12 @@ async function send(bookId: string, action: string, body: object, signal?: Abort
   return res;
 }
 
-export async function post<T>(bookId: string, action: "apply" | "undo" | "finding" | "issue" | "status" | "note" | "chat-clear" | "outline-apply", body: object): Promise<T> {
+export async function post<T>(bookId: string, action: "apply" | "undo" | "finding" | "issue" | "status" | "note" | "chat-clear" | "outline-apply" | "place" | "idea" | "stage-ok", body: object): Promise<T> {
   return (await (await send(bookId, action, body)).json()) as T;
 }
 
 /** LLM の処理と EPUB・PDF の出力。サーバーから届いた順に onEvent を呼ぶ */
-export async function runTask(bookId: string, action: "run" | "chat" | "suggest" | "check" | "export", body: object, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
+export async function runTask(bookId: string, action: "run" | "chat" | "suggest" | "check" | "export" | "sort" | "concept-draft", body: object, signal: AbortSignal, onEvent: (e: RunEvent) => void): Promise<void> {
   const res = await send(bookId, action, body, signal);
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
@@ -139,8 +139,8 @@ export interface Llm {
   running: { text: string; label: string } | undefined;
   notices: string[];
   error: string;
-  /** 終わったら返事を返す（check は見つかった数、export は空）。止めた・失敗したときは undefined */
-  start: (action: "chat" | "suggest" | "check" | "export", body: object, label: string) => Promise<string | undefined>;
+  /** 終わったら返事を返す（check は見つかった数、ほかは空）。止めた・失敗したときは undefined。onResult には、最後の結果をそのまま渡す */
+  start: (action: "chat" | "suggest" | "check" | "export" | "sort" | "concept-draft", body: object, label: string, onResult?: (e: RunEvent) => void) => Promise<string | undefined>;
   stop: () => void;
 }
 
@@ -151,7 +151,7 @@ export function useLlm(bookId: string): Llm {
   const [error, setError] = useState("");
   const ref = useRef<AbortController>(undefined);
   useEffect(() => () => ref.current?.abort(), []);
-  const start: Llm["start"] = async (action, body, label) => {
+  const start: Llm["start"] = async (action, body, label, onResult) => {
     const stop = new AbortController();
     ref.current = stop;
     setNotices([]);
@@ -166,7 +166,10 @@ export function useLlm(bookId: string): Llm {
         else if (e.type === "progress") setRunning((r) => r && { ...r, label: e.message });
         else if (e.type === "answer") answer = e.text;
         else if (e.type === "checked") answer = String(e.count);
-        else if (e.type === "exported") answer = "";
+        else {
+          answer = "";
+          onResult?.(e);
+        }
       });
     } catch (e) {
       if (!stop.signal.aborted) setError((e as Error).message);
@@ -198,7 +201,7 @@ export interface NoteEditor {
   reload: () => Promise<void>;
 }
 
-export function useNote(bookId: string, name: string, interval: number): NoteEditor {
+export function useNote(bookId: string, name: string, interval: number, onSaved?: () => Promise<void>): NoteEditor {
   const { data: note, error, reload } = useApi<Note>(`/api/books/${encodeURIComponent(bookId)}/note?name=${encodeURIComponent(name)}`, interval);
   const key = `${bookId}/${name}`;
   const [, redraw] = useState(0);
@@ -215,7 +218,7 @@ export function useNote(bookId: string, name: string, interval: number): NoteEdi
     if (!d) return true;
     try {
       const { version } = await post<{ version: string }>(bookId, "note", { name, ...d });
-      await reload();
+      await Promise.all([reload(), onSaved?.()]);
       // 保存しているあいだに書き足した分は残す
       const now = drafts.get(key);
       update(now && now.text !== d.text ? { text: now.text, version } : undefined);

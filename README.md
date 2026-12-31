@@ -49,9 +49,25 @@ npm start
 
 ## 構想と章構成
 
-**Ideas** では、書きたいことを `notes/` のメモに自由に書き出し、LLM と話しながら広げます。返事は、Add to note で足して Save したものだけがメモに残ります。
+構想は `notes/` のメモを、番号の順に進めます。前の工程に戻って直すと、後の工程に知らせが出ます。
 
-**Outline** では、章構成の案（`notes/outline.md`）を作り、原稿のファイルに反映します。
+| 工程 | ファイル | すること |
+| :--- | :--- | :--- |
+| 1. Ideas | `01_ideas.md`、`01_*.md` | 書きたいことを自由に書き出し、LLM と話しながら広げる。返事は、Add to note で足して Save したものだけが残る |
+| 2. Topics | `02_topics.md` | Sort the new ideas で、素材を話題ごとに分ける案を出す。確かめたものだけを、素材の文のまま写す。重複らしいものは外してあり、使わないものは Left out に残る |
+| 3. Concept | `03_concept.md` | LLM の質問に答えながら、読者、伝えたいこと、話の筋道などを決める。対話から下書きを作り、項目ごとに Use で取り込む |
+| 4. Outline | `04_outline.md` | Topics と Concept をもとに章構成の案を作り、原稿のファイルに反映する |
+
+前の工程を直したとき:
+
+- 素材に足したもの・直したものは、Topics に New ideas として出ます。もう一度 Sort the new ideas を押すと、新しい分だけを今ある話題に分けます
+- 素材から消えたもの（直す前の文も）は、Changed or removed に出ます。Topics からも消すか、残すかを選びます
+- Topics や Concept を変えると、後の工程に `check` の印と、変わった行が出ます。直すか、そのままでよければ Mark as checked を押します
+- 後の工程のファイルや原稿が、自動で書き変わることはありません
+
+素材の 1 項目は、いちばん上の箇条書きの 1 つ（中の箇条書きを含む）か、1 段落です。どれを整理したかの記録は `dataDir` に置きます。消した場合は、`02_topics.md` に同じ文があるものだけを整理済みとみなします。
+
+章構成の案は、次の形で書きます。
 
 ```markdown
 # データ管理 {DataManagement}
@@ -69,7 +85,7 @@ npm start
 
 手順:
 
-1. 案を用意する。Suggest an outline（LLM がメモから作る）、Load from the current files（今の原稿から作る）、手書きのどれでもよい
+1. 案を用意する。Suggest an outline（LLM が作る。案があれば、それを土台にした直しを差分で見せる）、Load from the current files（今の原稿から作る）、手書きのどれでもよい
 2. Check the changes で、作るファイルと名前の変わるファイルの一覧を確かめる（ここまでは何も変わらない）
 3. Make these changes で実行する。画像のフォルダーの名前と、原稿の中の画像・ほかの節へのリンクもまとめて直す
 

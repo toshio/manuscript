@@ -10,7 +10,7 @@ const dirs: string[] = [];
 after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 function newBook(files: Record<string, string>, outline = ""): { dir: string; reader: BookReader } {
-  const dir = makeBook({ ...files, "notes/outline.md": outline });
+  const dir = makeBook({ ...files, "notes/04_outline.md": outline });
   dirs.push(dir);
   // fixture が作る 030000_Document の画像は、使うテストだけに残す
   if (!Object.keys(files).some((f) => f.startsWith("030000_Document/"))) fs.rmSync(path.join(dir, "030000_Document"), { recursive: true });
@@ -24,7 +24,7 @@ function tree(dir: string): Record<string, string> {
   }
   return out;
 }
-const setOutline = (dir: string, text: string) => fs.writeFileSync(path.join(dir, "notes/outline.md"), text);
+const setOutline = (dir: string, text: string) => fs.writeFileSync(path.join(dir, "notes/04_outline.md"), text);
 async function apply(reader: BookReader, onRenamed: (r: { from: string; to: string }[]) => void = () => {}) {
   const plan = await planOutline(reader);
   assert.deepEqual(plan.errors, []);
@@ -56,7 +56,7 @@ test("何もない本から、案のとおりにファイルを作る", async ()
     "900000_Appendix/900000_Appendix.md",
   ]);
   assert.equal(tree(dir)["010000_Data/010000_Data.md"], "# データ\n\n- 要点1\n  - 細かい点\n");
-  assert.match(tree(dir)["notes/outline.md"]!, /^前置き\n\n# はじめに \{000000_Preface\}[\s\S]*### 画像 \{010101_画像\}/);
+  assert.match(tree(dir)["notes/04_outline.md"]!, /^前置き\n\n# はじめに \{000000_Preface\}[\s\S]*### 画像 \{010101_画像\}/);
   // もう一度確かめると、することがない
   const again = await planOutline(reader);
   assert.deepEqual([again.creates, again.renames, again.errors], [[], [], []]);

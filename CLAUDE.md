@@ -20,6 +20,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - `src/web/` : 画面（React、esbuild で `dist/web` にビルド）
 - `src/shared/` : サーバーと画面で共有する型
 - `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts`・`ideas.ts`・`check.ts` の `RULES`・`*_RULES`
+- 構想のメモ（本の `notes/01_`〜`04_`）の名前は `src/shared/notes.ts`、工程のつながり（変わったところの検出）は `src/server/stages.ts`
 - `export/` : EPUB・PDF の変換（Docker のイメージ、pandoc のフィルター `book.lua`、LaTeX と EPUB の設定、確認用の本 `sample/`）。`Dockerfile` を変えたら `src/server/export.ts` の `IMAGE` の番号を上げる
 - `test/` : テスト（node:test）。`test/fake-llm.ts` が LLM のまねをするサーバー。`test/fixture.ts` がテスト用の小さな本
 - `scripts/` : ビルドなどのスクリプト

@@ -164,6 +164,10 @@ export type RunEvent =
   | { type: "checked"; count: number }
   /** EPUB・PDF ができた */
   | { type: "exported" }
+  /** 素材を話題に分ける案 */
+  | { type: "topics"; groups: TopicGroup[] }
+  /** 本の核の下書き */
+  | { type: "concept"; fields: ConceptDraft[] }
   /** 対話の返事、章構成の案の全体 */
   | { type: "answer"; text: string }
   /** 指摘が決まった形にならなかったときの、そのままの文字 */
@@ -207,6 +211,61 @@ export interface Note {
   /** まだないメモは "" */
   version: string;
   messages: ChatMessage[];
+}
+
+/** 素材の 1 項目（箇条書きの 1 つ、または 1 段落） */
+export interface Idea {
+  /** 中身から作る値。空白の違いは無視する */
+  key: string;
+  text: string;
+  /** 素材での見出し */
+  heading: string;
+}
+
+export interface TopicGroup {
+  topic: string;
+  /** same: 同じ内容らしい、ほかの項目の文 */
+  items: { key: string; text: string; same?: string }[];
+}
+
+export interface ConceptDraft {
+  title: string;
+  text: string;
+}
+
+/** 前の工程のファイルが、確かめたあとで変わったところ */
+export interface UpstreamChange {
+  name: string;
+  added: string[];
+  removed: string[];
+}
+
+/** 後の工程（本の核、章構成の案）の状態 */
+export interface StageInfo {
+  /** 中身がある */
+  started: boolean;
+  /** 前の工程が変わったところ。なければ空 */
+  changes: UpstreamChange[];
+  /** 「確かめた」とするときに送り返す、前の工程の内容を表す値 */
+  token: string;
+}
+
+/** 構想の 4 つの工程の状態 */
+export interface Stages {
+  /** 素材の項目の数 */
+  ideas: number;
+  topics: {
+    /** 今ある話題 */
+    names: string[];
+    /** まだ整理していない素材 */
+    fresh: Idea[];
+    /** 素材から消えた（または書き変わった）が、整理したほうに残っているもの */
+    gone: { key: string; text: string; /** 整理したほうに、同じ文のまま残っている */ found: boolean }[];
+    /** 使わないとしたもの */
+    left: { key: string; text: string }[];
+  };
+  concept: StageInfo & { empty: string[] };
+  outline: StageInfo;
 }
 
 /** 章構成の案を実行すると起きること */

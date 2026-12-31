@@ -217,7 +217,7 @@ test("章構成: 提案を受け、確かめた内容のときだけ実行し、
   assert.match(system, /# 題 \{010000_A\}/);
   assert.deepEqual(fs.readdirSync(dir).filter((f) => /^\d/.test(f)), ["010000_A"]);
 
-  await post("note", { name: "outline.md", text: last.text, version: "" });
+  await post("note", { name: "04_outline.md", text: last.text, version: "" });
   const plan = async () => (await (await fetch(`${base}/api/books/b/outline-plan`)).json()) as OutlinePlan;
   const first = await plan();
   assert.deepEqual([first.errors, first.renames, first.creates], [[], [{ from: FILE, to: "020000_A/020000_A.md" }], [{ path: "010000_New/010000_New.md", title: "新しい章" }]]);

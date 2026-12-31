@@ -1,7 +1,7 @@
 // HTTP サーバー（node:http のみ）。
 // - 既定では 0.0.0.0 で待ち受ける。外部からの接続は Windows 側で遮る前提
 // - DNS rebinding への対策として、Host が localhost のときだけ応じる。POST は Origin も確かめる
-// - LLM の処理（/run、/chat、/suggest、/check）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
+// - LLM の処理（/run、/chat、/suggest、/check、/sort、/concept-draft）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
 // - /export は原稿の写しから EPUB・PDF を作り、dataDir に置く。原稿には書かない
 
 import fs from "node:fs";
@@ -11,6 +11,7 @@ import {
   PROMPTS, STATUSES,
   type ApplyRequest, type ApplyResponse, type Book, type BookCheck, type BooksResponse, type ExportFormat, type NewIssue, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
 } from "../shared/types.ts";
+import { CONCEPT, OUTLINE, readConcept, TOPICS } from "../shared/notes.ts";
 import { locateQuote, runAssist } from "./assist.ts";
 import type { BasicAuth } from "./auth.ts";
 import { BookReader } from "./book.ts";
@@ -19,12 +20,13 @@ import type { AppConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { EXPORT_TYPES, Exporter, readSettings } from "./export.ts";
-import { runChat, runOutline } from "./ideas.ts";
+import { runChat, runConcept, runOutline, runSort } from "./ideas.ts";
 import { LlmError, type LlmConfig } from "./llm.ts";
 import { headingRanges, renderMarkdown } from "./markdown.ts";
-import { listNotes, readNote, writeNote } from "./notes.ts";
+import { listNotes, readNote } from "./notes.ts";
 import { applyPlan, outlineFromBook, planOutline } from "./outline.ts";
 import { IMAGE_TYPES, resolveImageFile } from "./refs.ts";
+import { confirmStage, placeIdeas, readStages, readTopics, saveNote, updateIdea } from "./stages.ts";
 import { normalize, replaceLines, versionOf } from "./source.ts";
 import { findTerms, proseLines, spellingVariants, type Prose } from "./words.ts";
 
@@ -230,7 +232,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     const book = await reader.read(false);
     const toc = book.entries.map((e) => `${"  ".repeat(e.level - 1)}- ${e.title}`).join("\n");
     await stream(res, async (cfg, signal, emit) => {
-      const answer = await runChat(cfg, { book: { ...book, toc }, note: text, history: db.messages(id, r.name), message: r.message }, signal, emit);
+      const answer = await runChat(cfg, { book: { ...book, toc }, note: text, ...(r.name === CONCEPT ? { topics: readNote(reader.config.dir, TOPICS).text } : {}), history: db.messages(id, r.name), message: r.message }, signal, emit);
       db.addMessage(id, r.name, "user", r.message);
       db.addMessage(id, r.name, "assistant", answer);
       return { type: "answer", text: answer };
@@ -243,11 +245,42 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) throw new HttpError(400, "Bad request: notes");
     const notes = names.map((name) => ({ name, text: readNote(reader.config.dir, name).text }));
     const book = await reader.read(false);
-    const current = { brief: outlineFromBook(reader), details: outlineFromBook(reader, true) };
+    const { dir, id } = reader.config;
+    // 案があれば、まだファイルにしていない章も含めて、それを土台にする
+    const saved = readNote(dir, OUTLINE).text;
+    const current = saved.trim() ? { brief: saved.split("\n").filter((l) => /^#{1,3}[ \t]/.test(l)).join("\n"), details: saved } : { brief: outlineFromBook(reader), details: outlineFromBook(reader, true) };
+    const text = readNote(dir, CONCEPT).text;
+    const concept = [...readConcept(text).values()].some(Boolean) ? text : "";
+    const { changes } = readStages(dir, id, db).outline;
     await stream(res, async (cfg, signal, emit) => ({
       type: "answer",
-      text: await runOutline(cfg, { book: { ...book, toc: "" }, notes, current, instructions }, signal, emit),
+      text: await runOutline(cfg, { book: { ...book, toc: "" }, notes, concept, changes, current, instructions }, signal, emit),
     }));
+  }
+
+  async function sortIdeas(reader: BookReader, res: http.ServerResponse): Promise<void> {
+    const { dir, id } = reader.config;
+    const { fresh } = readStages(dir, id, db).topics;
+    if (fresh.length === 0) throw new HttpError(409, "There are no new ideas to sort");
+    const topics = readTopics(readNote(dir, TOPICS).text);
+    const book = await reader.read(false);
+    await stream(res, async (cfg, signal, emit) => ({ type: "topics", groups: await runSort(cfg, { book: { ...book, toc: "" }, ideas: fresh, topics }, signal, emit) }));
+  }
+
+  async function draftConcept(reader: BookReader, res: http.ServerResponse): Promise<void> {
+    const { dir, id } = reader.config;
+    const book = await reader.read(false);
+    const input = { book: { ...book, toc: "" }, note: readNote(dir, CONCEPT).text, topics: readNote(dir, TOPICS).text, history: db.messages(id, CONCEPT) };
+    await stream(res, async (cfg, signal, emit) => ({ type: "concept", fields: await runConcept(cfg, input, signal, emit) }));
+  }
+
+  function place(reader: BookReader, body: Record<string, unknown>): void {
+    const { version } = check<{ version: string }>(body, { version: "string" });
+    const isKeys = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+    const { adds, leave } = body;
+    if (!isKeys(leave)) throw new HttpError(400, "Bad request: leave");
+    if (!Array.isArray(adds) || !adds.every((a: { topic?: unknown; keys?: unknown } | null) => typeof a?.topic === "string" && isKeys(a.keys))) throw new HttpError(400, "Bad request: adds");
+    placeIdeas(reader.config.dir, reader.config.id, db, { version, adds: adds as { topic: string; keys: string[] }[], leave });
   }
 
   /** 本全体の確認に使う、いまの原稿と要約 */
@@ -335,7 +368,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
 
   async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
     if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, "Forbidden origin");
-    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|issue|status|note|check|chat|chat-clear|suggest|outline-apply|export)$/.exec(pathname);
+    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|issue|status|note|check|chat|chat-clear|suggest|outline-apply|export|sort|place|idea|concept-draft|stage-ok)$/.exec(pathname);
     if (!m) throw new HttpError(404, "Not found");
     const reader = readerOf(m[1]!);
     const body = await readJson(req);
@@ -356,7 +389,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       }
       case "note": {
         const r = check<{ name: string; text: string; version: string }>(body, { name: "string", text: "string", version: "string" });
-        return sendJson(res, 200, { version: writeNote(reader.config.dir, r.name, r.text, r.version) });
+        return sendJson(res, 200, { version: saveNote(reader.config.dir, reader.config.id, db, r.name, r.text, r.version) });
       }
       case "check":
         return await checkBook(reader, res);
@@ -369,6 +402,23 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
         return await suggestOutline(reader, body, res);
       case "export":
         return await exportBook(reader, body, res);
+      case "sort":
+        return await sortIdeas(reader, res);
+      case "concept-draft":
+        return await draftConcept(reader, res);
+      case "place":
+        place(reader, body);
+        return sendJson(res, 200, {});
+      case "idea": {
+        const r = check<{ key: string; action: string }>(body, { key: "string", action: "string" });
+        updateIdea(reader.config.dir, reader.config.id, db, r.key, r.action);
+        return sendJson(res, 200, {});
+      }
+      case "stage-ok": {
+        const r = check<{ stage: string; token: string }>(body, { stage: "string", token: "string" });
+        confirmStage(reader.config.dir, reader.config.id, db, r.stage, r.token);
+        return sendJson(res, 200, {});
+      }
       case "outline-apply":
         await applyOutline(reader, body);
         return sendJson(res, 200, {});
@@ -401,7 +451,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       const books = await Promise.all([...readers.values()].map((r) => r.summary()));
       return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec, llm: config.llm !== undefined } satisfies BooksResponse);
     }
-    const api = /^\/api\/books\/([^/]+)(?:\/(section|check|notes|note|outline|outline-plan|export))?$/.exec(pathname);
+    const api = /^\/api\/books\/([^/]+)(?:\/(section|check|notes|note|outline|outline-plan|export|stages))?$/.exec(pathname);
     if (api) {
       const reader = readerOf(api[1]!);
       switch (api[2]) {
@@ -413,6 +463,8 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
           return sendJson(res, 200, listNotes(reader.config.dir));
         case "note":
           return sendJson(res, 200, note(reader, url.searchParams.get("name") ?? ""));
+        case "stages":
+          return sendJson(res, 200, readStages(reader.config.dir, reader.config.id, db));
         case "export":
           return sendJson(res, 200, exporter.info(reader.config.dir, reader.config.id));
         case "outline":

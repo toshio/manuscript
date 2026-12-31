@@ -1,4 +1,4 @@
-// 章構成の案（notes/outline.md）から、原稿のファイルを作り、番号を付け替える。
+// 章構成の案（notes/04_outline.md）から、原稿のファイルを作り、番号を付け替える。
 //
 // 案の書き方:
 //   # 章の題名 {030000_Document}   ← 今あるファイル
@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { OUTLINE } from "../shared/notes.ts";
 import type { OutlinePlan } from "../shared/types.ts";
 import type { BookReader } from "./book.ts";
 import { listFiles, stripHeadingNumber } from "./book.ts";
@@ -18,7 +19,6 @@ import { resolveRef } from "./refs.ts";
 import { versionOf, writeFileAtomic } from "./source.ts";
 import { readNote, writeNote } from "./notes.ts";
 
-export const OUTLINE = "outline.md";
 const STAGING = ".manuscript-move";
 const HEADING = /^(#{1,6})[ \t]+(.*?)[ \t]*$/;
 const REF = /[ \t]*\{([^{}]*)\}$/;

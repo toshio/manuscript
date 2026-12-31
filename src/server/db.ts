@@ -23,6 +23,12 @@ export interface HistoryRow {
   undone: number;
 }
 
+export interface IdeaRow {
+  key: string;
+  text: string;
+  state: "placed" | "left";
+}
+
 export class Db {
   readonly #db: DatabaseSync;
 
@@ -55,6 +61,12 @@ export class Db {
       CREATE TABLE IF NOT EXISTS issues (
         id INTEGER PRIMARY KEY, book TEXT NOT NULL, data TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ideas (
+        book TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (book, key)
+      );
+      CREATE TABLE IF NOT EXISTS stage_bases (
+        book TEXT NOT NULL, stage TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (book, stage)
       );
     `);
   }
@@ -169,6 +181,37 @@ export class Db {
 
   clearMessages(book: string, note: string): void {
     this.#db.prepare("DELETE FROM messages WHERE book = ? AND note = ?").run(book, note);
+  }
+
+  /** 整理した素材（placed）と、使わないとした素材（left） */
+  ideas(book: string): IdeaRow[] {
+    return this.#db.prepare("SELECT key, text, state FROM ideas WHERE book = ? ORDER BY rowid").all(book) as unknown as IdeaRow[];
+  }
+
+  saveIdeas(book: string, rows: IdeaRow[]): void {
+    this.#db.exec("BEGIN");
+    try {
+      const set = this.#db.prepare("INSERT INTO ideas (book, key, text, state) VALUES (?, ?, ?, ?) ON CONFLICT (book, key) DO UPDATE SET text = excluded.text, state = excluded.state");
+      for (const r of rows) set.run(book, r.key, r.text, r.state);
+      this.#db.exec("COMMIT");
+    } catch (e) {
+      this.#db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  deleteIdea(book: string, key: string): void {
+    this.#db.prepare("DELETE FROM ideas WHERE book = ? AND key = ?").run(book, key);
+  }
+
+  /** 後の工程を最後に確かめたときの、前の工程のファイル（名前 → 中身） */
+  stageBase(book: string, stage: string): Record<string, string> {
+    const row = this.#db.prepare("SELECT data FROM stage_bases WHERE book = ? AND stage = ?").get(book, stage) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as Record<string, string>) : {};
+  }
+
+  saveStageBase(book: string, stage: string, files: Record<string, string>): void {
+    this.#db.prepare("INSERT INTO stage_bases (book, stage, data) VALUES (?, ?, ?) ON CONFLICT (book, stage) DO UPDATE SET data = excluded.data").run(book, stage, JSON.stringify(files));
   }
 
   historyRow(book: string, id: number): HistoryRow | undefined {
