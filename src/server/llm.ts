@@ -117,6 +117,46 @@ export function cleanAnswer(answer: string, original = ""): string {
   return /^```(?:markdown|md|json)?[ \t]*\n([\s\S]*)\n```$/.exec(s)?.[1]?.trim() ?? s;
 }
 
+/** 応答の中の JSON を読む。JSON でなければ undefined */
+export function readJsonAnswer(answer: string): Record<string, unknown> | undefined {
+  try {
+    const s = cleanAnswer(answer);
+    const data: unknown = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
+    return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 決まった形の JSON で答えさせる。parse が undefined を返したら（形が違ったら）1 回だけやり直す。
+ * 出力の形の指定（JSON Schema）に対応していないサーバーでは、指定なしで頼む
+ */
+export function jsonChat(cfg: LlmConfig, signal: AbortSignal, onText: (piece: string) => void = () => {}) {
+  let useSchema = true;
+  const once = async (input: ChatInput & { schema: object }): Promise<string> => {
+    const { schema, ...plain } = input;
+    if (!useSchema) return await chat(cfg, plain, signal, onText);
+    try {
+      return await chat(cfg, input, signal, onText);
+    } catch (e) {
+      if (!(e instanceof LlmError) || e.status !== 400) throw e;
+      useSchema = false;
+      return await chat(cfg, plain, signal, onText);
+    }
+  };
+  return async <T>(input: ChatInput & { schema: object }, parse: (answer: string) => T | undefined, onRetry: () => void = () => {}): Promise<{ value: T | undefined; answer: string }> => {
+    let answer = await once(input);
+    let value = parse(answer);
+    if (value === undefined) {
+      onRetry();
+      answer = await once(input);
+      value = parse(answer);
+    }
+    return { value, answer };
+  };
+}
+
 /** トークン数の見積もり。足りなくならないよう、日本語は 1 文字 1 トークンと多めに数える */
 export function estimateTokens(s: string): number {
   let ascii = 0;

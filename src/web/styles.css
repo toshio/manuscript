@@ -91,8 +91,8 @@ select, input, textarea { background: var(--paper); border: 1px solid var(--line
 .section .file { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .section .file label { white-space: nowrap; }
 aside .tabs { margin-top: 0; }
-aside blockquote { margin: .25rem 0; padding-left: .6rem; border-left: 3px solid var(--line); }
-aside .findings p { margin: .25rem 0; }
+.findings blockquote { margin: .25rem 0; padding-left: .6rem; border-left: 3px solid var(--line); }
+.findings p { margin: .25rem 0; }
 .suggestion::before { content: "→ "; color: var(--muted); }
 .excerpt { white-space: pre-wrap; }
 details { margin-top: 1rem; }
@@ -128,6 +128,9 @@ fieldset label { display: block; }
 .plan { border: 1px solid var(--line); background: var(--paper); padding: .5rem 1rem; }
 .plan h3 { font-size: 1rem; margin: .8rem 0 .2rem; }
 .plan ul { margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
+
+main > h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+.form { margin: 0; }
 
 @media (max-width: 75rem) {
   .split { grid-template-columns: minmax(0, 1fr); }

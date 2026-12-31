@@ -158,6 +158,10 @@ export type RunEvent =
   /** 整理・推敲の結果。整理は 1 つ、推敲は変わった箇所の数だけある */
   | { type: "proposals"; proposals: Proposal[] }
   | { type: "findings"; count: number }
+  /** いま何をしているか（本全体の確認） */
+  | { type: "progress"; message: string }
+  /** 本全体の確認が終わった */
+  | { type: "checked"; count: number }
   /** 対話の返事、章構成の案の全体 */
   | { type: "answer"; text: string }
   /** 指摘が決まった形にならなかったときの、そのままの文字 */
@@ -213,4 +217,59 @@ export interface OutlinePlan {
   links: string[];
   /** 確かめた内容と、実行するときの内容が同じかを見る値 */
   token: string;
+}
+
+// ---- 本全体の確認 ----
+
+export interface Summary {
+  summary: string;
+  points: string[];
+  terms: string[];
+}
+
+export interface SummaryInfo {
+  path: string;
+  title: string;
+  /** short: 短いので要約しない。stale: 要約のあとで原稿が変わった */
+  state: "fresh" | "stale" | "none" | "short";
+  summary?: Summary;
+}
+
+export const ISSUE_KINDS = { duplicate: "Duplicate", contradiction: "Contradiction", term: "Terms" } as const;
+export type IssueKind = keyof typeof ISSUE_KINDS;
+
+export interface NewIssue {
+  kind: IssueKind;
+  /** 関係する節と、その中の引用（なければ ""） */
+  sides: { path: string; quote: string }[];
+  /** 用語の揺れで、違う言い方 */
+  terms: string[];
+  reason: string;
+  suggestion: string;
+  /** 原文を読み直して確かめ、引用も見つかった */
+  verified: boolean;
+}
+
+export interface Place {
+  path: string;
+  line: number;
+}
+
+export interface WordForm {
+  text: string;
+  places: Place[];
+}
+
+export interface Issue extends Omit<NewIssue, "sides" | "terms"> {
+  id: number;
+  status: FindingStatus;
+  sides: { path: string; quote: string; line: number | null }[];
+  terms: WordForm[];
+}
+
+export interface BookCheck {
+  summaries: SummaryInfo[];
+  issues: Issue[];
+  /** 長音や大文字・小文字だけが違う言葉（LLM を使わない） */
+  variants: WordForm[][];
 }

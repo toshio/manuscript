@@ -19,7 +19,7 @@ Markdown で書く本（技術書・エッセイ）の執筆を、ローカル�
 - `src/server/` : サーバー（Node.js が TypeScript を直接実行。型の除去だけなので enum などは使えない）
 - `src/web/` : 画面（React、esbuild で `dist/web` にビルド）
 - `src/shared/` : サーバーと画面で共有する型
-- `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts` の `RULES` と `src/server/ideas.ts` の `OUTLINE_RULES`
+- `prompts/` : LLM への指示（日本語）。出力の形の決まりは `src/server/assist.ts`・`ideas.ts`・`check.ts` の `RULES`・`*_RULES`
 - `test/` : テスト（node:test）。`test/fake-llm.ts` が LLM のまねをするサーバー。`test/fixture.ts` がテスト用の小さな本
 - `scripts/` : ビルドなどのスクリプト
 - `.container/crontab` : 定期実行の設定

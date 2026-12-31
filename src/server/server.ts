@@ -1,18 +1,19 @@
 // HTTP サーバー（node:http のみ）。
 // - 既定では 0.0.0.0 で待ち受ける。外部からの接続は Windows 側で遮る前提
 // - DNS rebinding への対策として、Host が localhost のときだけ応じる。POST は Origin も確かめる
-// - LLM の処理（/run、/chat、/suggest）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
+// - LLM の処理（/run、/chat、/suggest、/check）は結果を返すだけで、原稿に書くのは /apply、/undo、/outline-apply だけ
 
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import {
   PROMPTS, STATUSES,
-  type ApplyRequest, type ApplyResponse, type BooksResponse, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
+  type ApplyRequest, type ApplyResponse, type Book, type BookCheck, type BooksResponse, type NewIssue, type FindingStatus, type RunEvent, type Note, type OutlinePlan, type RunRequest, type Section, type Status,
 } from "../shared/types.ts";
 import { locateQuote, runAssist } from "./assist.ts";
 import type { BasicAuth } from "./auth.ts";
 import { BookReader } from "./book.ts";
+import { MIN_CHARS, runCheck } from "./check.ts";
 import type { AppConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { HttpError } from "./errors.ts";
@@ -23,6 +24,7 @@ import { listNotes, readNote, writeNote } from "./notes.ts";
 import { applyPlan, outlineFromBook, planOutline } from "./outline.ts";
 import { IMAGE_TYPES, resolveImageFile } from "./refs.ts";
 import { normalize, replaceLines, versionOf } from "./source.ts";
+import { findTerms, proseLines, spellingVariants, type Prose } from "./words.ts";
 
 export const WEB_DIR = path.resolve(import.meta.dirname, "../../dist/web");
 const WEB_FILES: Record<string, string> = {
@@ -149,6 +151,15 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     if (versionOf(raw) !== r.version) throw new HttpError(409, "The file was changed. The page now shows the new text; choose the target again");
     const source = normalize(raw);
     if (r.start < 1 || r.end < r.start || r.end > source.split("\n").length) throw new HttpError(400, "Bad target");
+    // 前後の節の要約。古くなったものは使わない
+    const summaries = db.summaries(reader.config.id);
+    const at = book.entries.findIndex((e) => e.path === r.path);
+    const neighbors = [["前", at - 1], ["次", at + 1]].flatMap(([label, i]) => {
+      const e = at < 0 ? undefined : book.entries[i as number];
+      const s = e && summaries.get(e.path);
+      const text = s && reader.readSection(e.path);
+      return text !== undefined && versionOf(text) === s!.version ? [`- ${label}の節「${e!.title}」: ${s!.summary.summary}`] : [];
+    });
     await stream(res, async (cfg, signal, emit) => {
       const result = await runAssist(
         cfg,
@@ -160,6 +171,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
           end: r.end,
           bookTitle: book.title,
           toc: book.entries.map((e) => `${"  ".repeat(e.level - 1)}${e.path === r.path ? "▶" : "-"} ${e.title}`),
+          neighbors,
           style: reader.readStyle(),
         },
         signal,
@@ -212,6 +224,57 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
     }));
   }
 
+  /** 本全体の確認に使う、いまの原稿と要約 */
+  function manuscript(reader: BookReader, book: Book) {
+    const summaries = db.summaries(reader.config.id);
+    return book.entries.flatMap((e) => {
+      const raw = reader.readSection(e.path);
+      if (raw === undefined) return [];
+      const source = normalize(raw);
+      return [{ entry: e, version: versionOf(raw), source, saved: summaries.get(e.path), prose: { path: e.path, lines: proseLines(source) } satisfies Prose }];
+    });
+  }
+
+  async function bookCheck(reader: BookReader): Promise<BookCheck> {
+    const files = manuscript(reader, await reader.read(false));
+    const prose = files.map((f) => f.prose);
+    const sources = new Map(files.map((f) => [f.entry.path, f.source]));
+    return {
+      summaries: files.map((f) => ({
+        path: f.entry.path,
+        title: f.entry.title,
+        state: f.entry.chars < MIN_CHARS ? "short" : !f.saved ? "none" : f.saved.version === f.version ? "fresh" : "stale",
+        ...(f.saved ? { summary: f.saved.summary } : {}),
+      })),
+      issues: db.issues(reader.config.id).map(({ id, status, data }) => ({
+        ...data,
+        id,
+        status,
+        sides: data.sides.map((s) => ({ ...s, line: s.quote ? locateQuote(sources.get(s.path) ?? "", s.quote) : null })),
+        terms: findTerms(prose, data.terms),
+      })),
+      variants: spellingVariants(prose),
+    };
+  }
+
+  async function checkBook(reader: BookReader, res: http.ServerResponse): Promise<void> {
+    const { id } = reader.config;
+    const files = manuscript(reader, await reader.read(false));
+    const versions = new Map(files.map((f) => [f.entry.path, f.version]));
+    const targets = files
+      .filter((f) => f.entry.chars >= MIN_CHARS)
+      .map((f) => ({ path: f.entry.path, title: f.entry.title, source: f.source, summary: f.saved?.version === f.version ? f.saved.summary : undefined }));
+    await stream(res, async (cfg, signal, emit) => {
+      const found = await runCheck(cfg, targets, files.map((f) => f.prose), (file, s) => db.saveSummary(id, file, versions.get(file)!, s), signal, emit);
+      // 「対応しない」とした、同じ節どうし（同じ用語）の問題は出し直さない
+      const keyOf = (x: NewIssue) => x.kind + JSON.stringify(x.kind === "term" ? [...x.terms].sort() : x.sides.map((s) => s.path).sort());
+      const dismissed = new Set(db.issues(id).filter((x) => x.status === "dismissed").map((x) => keyOf(x.data)));
+      const fresh = found.filter((x) => !dismissed.has(keyOf(x)));
+      db.replaceIssues(id, fresh);
+      return { type: "checked", count: fresh.length };
+    });
+  }
+
   async function applyOutline(reader: BookReader, body: Record<string, unknown>): Promise<void> {
     const { token } = check<{ token: string }>(body, { token: "string" });
     const plan = await planOutline(reader);
@@ -246,7 +309,7 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
 
   async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
     if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, "Forbidden origin");
-    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|status|note|chat|chat-clear|suggest|outline-apply)$/.exec(pathname);
+    const m = /^\/api\/books\/([^/]+)\/(run|apply|undo|finding|issue|status|note|check|chat|chat-clear|suggest|outline-apply)$/.exec(pathname);
     if (!m) throw new HttpError(404, "Not found");
     const reader = readerOf(m[1]!);
     const body = await readJson(req);
@@ -257,16 +320,20 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
         return sendJson(res, 200, apply(reader, body));
       case "undo":
         return sendJson(res, 200, undo(reader, body));
-      case "finding": {
+      case "finding":
+      case "issue": {
         const r = check<{ id: number; status: string }>(body, { id: "number", status: "string" });
         if (!["open", "done", "dismissed"].includes(r.status)) throw new HttpError(400, "Bad request: status");
-        if (!db.setFindingStatus(reader.config.id, r.id, r.status as FindingStatus)) throw new HttpError(404, "Unknown finding");
+        const set = m[2] === "issue" ? db.setIssueStatus.bind(db) : db.setFindingStatus.bind(db);
+        if (!set(reader.config.id, r.id, r.status as FindingStatus)) throw new HttpError(404, "Unknown finding");
         return sendJson(res, 200, {});
       }
       case "note": {
         const r = check<{ name: string; text: string; version: string }>(body, { name: "string", text: "string", version: "string" });
         return sendJson(res, 200, { version: writeNote(reader.config.dir, r.name, r.text, r.version) });
       }
+      case "check":
+        return await checkBook(reader, res);
       case "chat":
         return await chatAbout(reader, body, res);
       case "chat-clear":
@@ -306,12 +373,14 @@ export function createServer(deps: { config: AppConfig; db: Db; auth?: BasicAuth
       const books = await Promise.all([...readers.values()].map((r) => r.summary()));
       return sendJson(res, 200, { books, syncIntervalSec: config.syncIntervalSec, llm: config.llm !== undefined } satisfies BooksResponse);
     }
-    const api = /^\/api\/books\/([^/]+)(?:\/(section|notes|note|outline|outline-plan))?$/.exec(pathname);
+    const api = /^\/api\/books\/([^/]+)(?:\/(section|check|notes|note|outline|outline-plan))?$/.exec(pathname);
     if (api) {
       const reader = readerOf(api[1]!);
       switch (api[2]) {
         case "section":
           return sendJson(res, 200, section(reader, url.searchParams.get("path") ?? ""));
+        case "check":
+          return sendJson(res, 200, await bookCheck(reader));
         case "notes":
           return sendJson(res, 200, listNotes(reader.config.dir));
         case "note":

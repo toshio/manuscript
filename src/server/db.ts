@@ -1,9 +1,9 @@
-// レビューの指摘と、取り込みの履歴（SQLite）。消しても原稿には影響しない。
+// レビューの指摘、取り込みの履歴、対話、要約、本全体の確認の結果（SQLite）。消しても原稿には影響しない。
 
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ChatMessage, FindingStatus, HistoryItem, NewFinding } from "../shared/types.ts";
+import type { ChatMessage, FindingStatus, HistoryItem, NewFinding, NewIssue, Summary } from "../shared/types.ts";
 
 /** ファイルごとに残す履歴の数 */
 const KEEP_HISTORY = 100;
@@ -48,6 +48,14 @@ export class Db {
         role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_note ON messages (book, note);
+      CREATE TABLE IF NOT EXISTS summaries (
+        id INTEGER PRIMARY KEY, book TEXT NOT NULL, path TEXT NOT NULL, version TEXT NOT NULL, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS summaries_path ON summaries (book, path);
+      CREATE TABLE IF NOT EXISTS issues (
+        id INTEGER PRIMARY KEY, book TEXT NOT NULL, data TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL
+      );
     `);
   }
 
@@ -100,16 +108,55 @@ export class Db {
   renamePaths(book: string, renames: { from: string; to: string }[]): void {
     this.#db.exec("BEGIN");
     try {
-      for (const table of ["findings", "history"]) {
+      for (const table of ["findings", "history", "summaries"]) {
         const set = this.#db.prepare(`UPDATE ${table} SET path = ? WHERE book = ? AND path = ?`);
         for (const m of renames) set.run(`>${m.to}`, book, m.from);
         for (const m of renames) set.run(m.to, book, `>${m.to}`);
+      }
+      const names = new Map(renames.map((m) => [m.from, m.to]));
+      for (const { id, data } of this.issues(book)) {
+        const sides = data.sides.map((s) => ({ ...s, path: names.get(s.path) ?? s.path }));
+        this.#db.prepare("UPDATE issues SET data = ? WHERE id = ?").run(JSON.stringify({ ...data, sides }), id);
       }
       this.#db.exec("COMMIT");
     } catch (e) {
       this.#db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  /** パス → 要約と、要約したときの原稿の version */
+  summaries(book: string): Map<string, { version: string; summary: Summary }> {
+    const rows = this.#db.prepare("SELECT path, version, data FROM summaries WHERE book = ?").all(book) as { path: string; version: string; data: string }[];
+    return new Map(rows.map((r) => [r.path, { version: r.version, summary: JSON.parse(r.data) as Summary }]));
+  }
+
+  saveSummary(book: string, file: string, version: string, summary: Summary): void {
+    this.#db.prepare("DELETE FROM summaries WHERE book = ? AND path = ?").run(book, file);
+    this.#db.prepare("INSERT INTO summaries (book, path, version, data) VALUES (?, ?, ?, ?)").run(book, file, version, JSON.stringify(summary));
+  }
+
+  issues(book: string): { id: number; status: FindingStatus; data: NewIssue }[] {
+    const rows = this.#db.prepare("SELECT id, status, data FROM issues WHERE book = ? ORDER BY id").all(book) as { id: number; status: FindingStatus; data: string }[];
+    return rows.map((r) => ({ id: r.id, status: r.status, data: JSON.parse(r.data) as NewIssue }));
+  }
+
+  /** 前の確認の未対応の結果を、新しい結果に入れ替える */
+  replaceIssues(book: string, items: NewIssue[]): void {
+    this.#db.exec("BEGIN");
+    try {
+      this.#db.prepare("DELETE FROM issues WHERE book = ? AND status = 'open'").run(book);
+      const add = this.#db.prepare("INSERT INTO issues (book, data, created) VALUES (?, ?, ?)");
+      for (const x of items) add.run(book, JSON.stringify(x), Date.now());
+      this.#db.exec("COMMIT");
+    } catch (e) {
+      this.#db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  setIssueStatus(book: string, id: number, status: FindingStatus): boolean {
+    return this.#db.prepare("UPDATE issues SET status = ? WHERE book = ? AND id = ?").run(status, book, id).changes > 0;
   }
 
   messages(book: string, note: string): ChatMessage[] {

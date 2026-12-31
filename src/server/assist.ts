@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { hunks } from "../shared/diff.ts";
 import { KINDS, PROMPTS, type Kind, type NewFinding, type Proposal, type RunEvent, type Task } from "../shared/types.ts";
-import { chat, cleanAnswer, estimateTokens, LlmError, type LlmConfig } from "./llm.ts";
+import { chat, cleanAnswer, estimateTokens, jsonChat, LlmError, readJsonAnswer, type LlmConfig } from "./llm.ts";
 import { lexBlocks } from "./markdown.ts";
 
 export const PROMPT_DIR = path.resolve(import.meta.dirname, "../../prompts");
@@ -109,9 +109,8 @@ export function cautionsFor(original: string, replacement: string): string[] {
 /** 決まった形でなければ undefined */
 export function parseFindings(answer: string): NewFinding[] | undefined {
   try {
-    const s = cleanAnswer(answer);
-    const data = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)) as { findings?: unknown };
-    if (!Array.isArray(data.findings)) return undefined;
+    const data = readJsonAnswer(answer);
+    if (!Array.isArray(data?.findings)) return undefined;
     return data.findings.map((f: Record<string, unknown>) => {
       const text = (k: string) => {
         if (typeof f[k] !== "string") throw new Error(`${k} is missing`);
@@ -147,6 +146,8 @@ export interface AssistInput {
   bookTitle: string;
   /** 目次の行。いま扱う節には印を付けておく */
   toc: string[];
+  /** 前後の節の要約（あれば） */
+  neighbors: string[];
   style: string;
 }
 
@@ -173,12 +174,13 @@ export async function runAssist(
   if (start > end || lines.slice(start - 1, end).every((l) => l.trim() === "")) throw new LlmError("There is no text to work on in the target");
   const target = lines.slice(start - 1, end);
 
-  const system = (withToc: boolean) =>
+  const system = (withContext: boolean) =>
     [
       fs.readFileSync(path.join(PROMPT_DIR, `${input.prompt.id}.md`), "utf8").trim(),
       `# 本について\n書名: ${input.bookTitle}${heading ? `\nこの原稿の見出し（出力には書かない）: ${heading}` : ""}`,
       input.style && `# この本の文体・表記の決まり\n${input.style}`,
-      withToc && input.toc.length > 1 && `# 本の目次（参考。▶ がいまの原稿）\n${input.toc.join("\n")}`,
+      withContext && input.toc.length > 1 && `# 本の目次（参考。▶ がいまの原稿）\n${input.toc.join("\n")}`,
+      withContext && task !== "polish" && input.neighbors.length > 0 && `# 前後の節の要約（参考。ここの内容を出力に写さない）\n${input.neighbors.join("\n")}`,
       input.instructions.trim() && `# 今回の追加の指示（優先してください）\n${input.instructions.trim()}`,
       RULES[task],
     ]
@@ -192,7 +194,7 @@ export async function runAssist(
     };
   };
 
-  // 収まらなければ、目次を外し、それでも足りなければ分ける
+  // 収まらなければ、目次と前後の要約を外し、それでも足りなければ分ける
   let sys = system(true);
   let parts: Part[] = [{ line: start, text: target.join("\n") }];
   if (!fitsWith(sys)(parts[0]!.text)) {
@@ -204,31 +206,17 @@ export async function runAssist(
     }
   }
 
-  const ask = (user: string, schema?: object) => chat(cfg, { system: sys, user, ...(schema ? { schema } : {}) }, signal, (text) => emit({ type: "text", text }));
+  const ask = (user: string) => chat(cfg, { system: sys, user }, signal, (text) => emit({ type: "text", text }));
 
   if (task === "review") {
     const findings: NewFinding[] = [];
-    let schema: object | undefined = REVIEW_SCHEMA;
+    const askJson = jsonChat(cfg, signal, (text) => emit({ type: "text", text }));
     for (const part of parts) {
-      const review = async (): Promise<string> => {
-        try {
-          return await ask(part.text, schema);
-        } catch (e) {
-          // 出力の形の指定に対応していないサーバーでは、指定なしで頼む
-          if (!schema || !(e instanceof LlmError) || e.status !== 400) throw e;
-          schema = undefined;
-          return await ask(part.text);
-        }
-      };
-      let answer = await review();
-      let found = parseFindings(answer);
-      if (!found) {
-        emit({ type: "notice", message: "The answer was not in the expected form. Trying once more" });
-        answer = await review();
-        found = parseFindings(answer);
-      }
-      if (!found) return { raw: cleanAnswer(answer) };
-      findings.push(...found);
+      const { value, answer } = await askJson({ system: sys, user: part.text, schema: REVIEW_SCHEMA }, parseFindings, () =>
+        emit({ type: "notice", message: "The answer was not in the expected form. Trying once more" }),
+      );
+      if (!value) return { raw: cleanAnswer(answer) };
+      findings.push(...value);
     }
     return { findings };
   }
